@@ -15,8 +15,12 @@ Musa should be the fastest Apple Music client there is. Judge every change on th
 
 ## The UI is familiar
 
-Lay things out the way Apple Music does. Sidebar with pins, library sections and playlists.
-Artwork throughout. Nothing novel.
+Lay things out the way Apple Music does. Follow the design system in `design/README.md`.
+Use the tokens in `src/theme.rs` for every colour, size, radius and type style. Don't write a
+literal colour in a view. No spinners or loading text.
+
+Check a view by rendering it: `target/debug/musa --snap out.png --scene songs --theme light`.
+Scenes are listed in `src/lib.rs`.
 
 ## Commands
 

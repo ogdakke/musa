@@ -27,18 +27,44 @@ bug.
 | Opening a cached playlist or album | one frame |
 | Artwork for a visible tile, from disk cache | under 50 ms |
 
-The numbers are my first proposal. Tighten or loosen them once milestone 1 gives real
-measurements. Rune's `rune-perf` records frame timings, and its headless `Runtime` lets tests
-time view builds without a window.
+`cargo bench` measures these against a made-up library of 50,000 songs and fails if any is
+over. Measured on 2026-12-05, release build, CPU time per frame without the GPU:
+
+| What | Measured |
+| --- | --- |
+| Read cache, build library, first frame | 80 ms |
+| Open any view, worst case | 5.2 ms |
+| Search, filter and draw, worst keystroke | 4.4 ms |
+| Scroll songs, median and 99th percentile frame | 0.3 ms, 1.9 ms |
+| Scroll albums, median and 99th percentile frame | 0.2 ms, 1.3 ms |
+
+The launch number leaves out window and GPU start-up, about 230 ms in a debug build. Artwork
+load time has no benchmark yet.
 
 ## The UI is familiar
 
 Nothing new in layout. Someone coming from Apple Music should know where everything is.
 
-- A sidebar with pins, the library sections (recently added, artists, albums, songs and the
-  rest) and playlists.
-- A playlist view.
-- Artwork throughout.
+The Musa design system sets the look: `design/README.md` for the rules, `design/tokens.json`
+for the values. `src/theme.rs` reads its colours from that file at start-up, and a test checks
+the sizes against it. To update, copy the two files from the design system again.
+
+Not built yet from the design system:
+
+- The transport bar. Milestone 2.
+- Keyboard: arrows in lists and the sidebar, Command-F, Escape, Return, Space.
+- Menus on right-click, and the play and More buttons over a tile.
+- Artwork fading in when it arrives late. It appears at once today.
+- A grid that stretches tiles to fill the row. Tiles are a fixed 160px.
+- Selected rows turning grey when the list loses focus. They stay red.
+
+Where the app can't follow it:
+
+- Pins. Apple's API doesn't expose them.
+- Round artist tiles. The library API gives artists a name and no picture, so Artists is a
+  list of names.
+- The first sync has no cache to draw, and the design system rules out loading text. The app
+  draws the empty library until the sync lands, about 16 seconds for 2,750 songs.
 
 ## How sign-in works
 
@@ -120,11 +146,16 @@ gets Music.app's output quality but can't queue arbitrary catalog tracks.
 
 ```
 src/
-  main.rs        app entry, state
-  view.rs, ui/   rune views
+  main.rs        entry point and development tools
+  lib.rs         app state and navigation
+  view.rs        rune views
   musickit.rs    safe wrapper over the shim, the only unsafe code
-  api/           Apple Music REST client, types, paging        (milestone 1)
-  store/         SQLite library cache and search index          (milestone 1)
+  api.rs         Apple Music REST client
+  store.rs       SQLite library cache
+  sync.rs        fills the cache from the API
+  library.rs     the library in memory, with search
+  art.rs         artwork cache
+  theme.rs       the design system's tokens
   player.rs      queue and transport state, fed by shim events  (milestone 2)
 shim/            Swift package, C ABI over MusicKit
 scripts/bundle   builds and signs target/Musa.app
@@ -134,11 +165,14 @@ scripts/bundle   builds and signs target/Musa.app
   its worker pool fit its `Latest` and `AppHandle::update` model. No tokio.
 - Tokens stay in memory. MusicKit caches them itself. On 401 or 403, refetch with `ignoreCache`
   and retry once.
-- Library cache in SQLite, with FTS5 for search. The app opens from the cache and syncs after.
-  This is where the speed comes from. Library IDs change when an item is removed and re-added,
-  so sync replaces rather than patches.
-- Artwork: fetch bytes ourselves, decode with rune's `ImageCache` at tile size, keep a disk
-  cache, and bound the in-memory cache by entry count and bytes. The licence forbids caching
+- Library cache in SQLite. The app opens from the cache and syncs after. This is where the
+  speed comes from. Library IDs change when an item is removed and re-added, so sync replaces
+  rather than patches.
+- Search runs in memory over one lowercased string per song. 1.6 ms for 50,000 songs, so there
+  is no index and no thread hop.
+- Artwork: six workers download to a disk cache, rune's `ImageCache` decodes at the size
+  drawn, and memory holds up to 192 MB, dropping what was drawn longest ago. The newest
+  screenful loads first, top down. The licence forbids caching
   audio. It doesn't forbid caching artwork.
 - Lists use `virtual_rows` and `virtual_grid` with `memo`.
 - Rune lacks Now Playing and background media keys. The shim adds `MPNowPlayingInfoCenter` and
@@ -149,9 +183,9 @@ scripts/bundle   builds and signs target/Musa.app
 0. **Prove sign-in.** Done. If the system-issued tokens ever stop working, the fallback is
    signing our own developer token with a MusicKit key and getting the user token from
    `SKCloudServiceController`.
-1. **Library, read only.** API client, SQLite sync, sidebar, songs table, albums grid with
-   artwork, album and playlist pages, local search. The benchmark suite starts here, with the
-   first screen.
+1. **Library, read only.** Done: API client, SQLite sync, sidebar, songs, albums grid with
+   artwork, artists, album and playlist pages, search, benchmarks. Playlist tracks sync one
+   playlist at a time, 25 seconds for 40. Make that parallel.
 2. **Playback.** Player shim, queue, transport bar, Now Playing, media keys, play from any list.
 3. **Catalog.** Catalog search, artist and album pages, recommendations, recently played.
 4. **Writes.** Add to library, favorites, ratings, create playlists and add tracks.

@@ -1,58 +1,4 @@
-mod musickit;
-mod view;
-
-use musickit::AuthStatus;
-use rune::{App, AppHandle, AppSpec};
-
-/// Where the app stands with the user's Apple Music account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Account {
-    /// Not connected yet; holds what the system says about this app.
-    Disconnected(AuthStatus),
-    Connecting,
-    Connected {
-        can_play_catalog: bool,
-    },
-    Failed(String),
-}
-
-pub struct State {
-    pub account: Account,
-    handle: AppHandle<State>,
-}
-
-impl State {
-    /// Asks for consent if needed, then fetches tokens. The dialog and the token service both
-    /// block, so this runs on a task thread and lands its result through the handle.
-    pub fn connect(&mut self) {
-        if self.account == Account::Connecting {
-            return;
-        }
-        self.account = Account::Connecting;
-        let handle = self.handle.clone();
-        let spawned = rune::task::spawn("connect", move || {
-            let account = connect();
-            handle.update(move |s, _| s.account = account);
-        });
-        if let Err(err) = spawned {
-            self.account = Account::Failed(err.to_string());
-        }
-    }
-}
-
-fn connect() -> Account {
-    match musickit::request_authorization() {
-        Ok(AuthStatus::Authorized) => {}
-        Ok(status) => return Account::Disconnected(status),
-        Err(err) => return Account::Failed(err),
-    }
-    match musickit::tokens(false) {
-        Ok(_) => Account::Connected {
-            can_play_catalog: musickit::can_play_catalog().unwrap_or(false),
-        },
-        Err(err) => Account::Failed(err),
-    }
-}
+use musa::{api, art, library::Library, musickit, store, sync};
 
 /// `--auth-check` reports what MusicKit gives this build without prompting; `--auth-request`
 /// also asks for consent and fetches a user token. Both print to stdout and exit. Launch them
@@ -79,6 +25,37 @@ fn auth_cli(request: bool) {
     }
 }
 
+fn sync_cli() -> Result<(), sync::SyncError> {
+    use std::time::Instant;
+    let client = api::Client::new();
+    let mut store = store::Store::open(&sync::cache_path())?;
+    let start = Instant::now();
+    let library = sync::sync_library(&client, &mut store)?;
+    println!(
+        "library: {} songs, {} albums, {} playlists, {} artists in {:?}",
+        library.songs.len(),
+        library.albums.len(),
+        library.playlists.len(),
+        library.artists.len(),
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let mut count = 0;
+    sync::sync_playlist_tracks(&client, &mut store, |_| count += 1)?;
+    println!(
+        "playlist tracks: {count} playlists in {:?}",
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let read = store.snapshot()?;
+    println!(
+        "cache read: {} songs in {:?}",
+        read.songs.len(),
+        start.elapsed()
+    );
+    Ok(())
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -95,70 +72,53 @@ fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
     ))
 }
 
-fn main() {
-    if let Some(mode @ ("--auth-check" | "--auth-request")) = std::env::args().nth(1).as_deref() {
-        let request = mode == "--auth-request";
-        std::thread::spawn(move || {
-            auth_cli(request);
-            std::process::exit(0);
-        });
-        musickit::run_main_loop();
-    }
-    let app = App::new(AppSpec::new(
-        "Musa",
-        (420.0, 260.0),
-        || unreachable!(),
-        view::view,
-    ));
-    let handle = app.handle();
-    app.init(move || State {
-        account: Account::Disconnected(musickit::auth_status()),
-        handle,
-    })
-    .run();
+/// Runs `work` on a thread while the main run loop turns, then exits. MusicKit needs the loop.
+fn cli(work: impl FnOnce() + Send + 'static) -> ! {
+    std::thread::spawn(move || {
+        work();
+        std::process::exit(0);
+    });
+    musickit::run_main_loop()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    fn runtime(account: Account) -> Runtime<State> {
-        let handle = App::new(AppSpec::new(
-            "Musa",
-            (420.0, 260.0),
-            || unreachable!(),
-            view::view,
-        ))
-        .handle();
-        let env = Env {
-            system_dark: true,
-            scale: 2.0,
-        };
-        let mut rt = Runtime::new(State { account, handle }, view::view, (420.0, 260.0), env);
-        rt.frame(0.0);
-        rt
-    }
-
-    #[test]
-    fn connect_is_offered_only_while_disconnected() {
-        assert!(
-            runtime(Account::Disconnected(AuthStatus::NotDetermined))
-                .find("connect")
-                .is_some()
-        );
-        assert!(
-            runtime(Account::Failed("no".into()))
-                .find("connect")
-                .is_some()
-        );
-        assert!(runtime(Account::Connecting).find("connect").is_none());
-        assert!(
-            runtime(Account::Connected {
-                can_play_catalog: true
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        // Development tools. Launch through `open` so macOS attributes them to Musa.
+        ["--auth-check"] => cli(|| auth_cli(false)),
+        ["--auth-request"] => cli(|| auth_cli(true)),
+        ["--api", path] => {
+            let path = path.to_owned();
+            cli(move || match api::Client::new().get(&path) {
+                Ok(body) => println!("{body}"),
+                Err(err) => println!("FAILED: {err}"),
             })
-            .find("connect")
-            .is_none()
-        );
+        }
+        ["--sync"] => cli(|| {
+            if let Err(err) = sync_cli() {
+                println!("FAILED: {err}");
+            }
+        }),
+        _ => {}
     }
+
+    // Read the cache and ask MusicKit while the window and GPU come up, so the first frame draws
+    // the library.
+    let boot = std::thread::spawn(|| musa::Boot {
+        lib: store::Store::open(&sync::cache_path())
+            .and_then(|store| sync::load_library(&store))
+            .unwrap_or_default(),
+        auth: musickit::auth_status(),
+    });
+    let fallback = || musa::Boot {
+        lib: Library::default(),
+        auth: musickit::AuthStatus::NotDetermined,
+    };
+    let app = musa::app(
+        move || boot.join().unwrap_or_else(|_| fallback()),
+        art::Art::default_dir(),
+    );
+    let handle = app.handle();
+    app.on_ready(move |_| musa::start_sync(handle.clone()))
+        .run();
 }

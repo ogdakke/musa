@@ -1,0 +1,14 @@
+#!/bin/sh
+# Builds the release bundle, installs it to /Applications/Musa.app and opens it.
+set -eu
+cd "$(dirname "$0")/.."
+PROFILE=release scripts/bundle
+dest=/Applications/Musa.app
+# Ask a running copy to quit, so the new one replaces it.
+pkill -x musa 2>/dev/null && sleep 1 || true
+ditto target/Musa.app "$dest.new"
+[ ! -d "$dest" ] || mv "$dest" "$dest.old"
+mv "$dest.new" "$dest"
+[ ! -d "$dest.old" ] || mv "$dest.old" "$HOME/.Trash/Musa-$(date +%s).app"
+open "$dest"
+echo "$dest"
