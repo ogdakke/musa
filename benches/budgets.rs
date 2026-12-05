@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use musa::model::{Album, Artist, Playlist, Song};
 use musa::musickit::AuthStatus;
+use musa::prefs::SortKey;
 use musa::store::{Snapshot, Store};
 use musa::{Boot, Nav, State};
 use rune::{Env, Runtime, TextEdit};
@@ -136,6 +137,7 @@ fn main() {
         move || Boot {
             lib,
             auth: AuthStatus::Authorized,
+            prefs: musa::prefs::Prefs::in_memory(),
         },
         dir,
     )
@@ -215,18 +217,58 @@ fn main() {
         10.0,
     );
 
+    // Filtering and sorting the full song list, per keystroke or click.
+    rt.update(|s, _| s.go(Nav::Songs));
+    rt.frame(1.0 / 120.0);
+    let mut worst: f64 = 0.0;
+    for filter in ["h", "ha", "harbour", "harbour lights", ""] {
+        let start = Instant::now();
+        rt.update(move |s, _| {
+            s.filter = TextEdit::new(filter);
+            s.refresh();
+        });
+        rt.frame(1.0 / 120.0);
+        worst = worst.max(ms(start));
+    }
+    report.row(
+        "Filter Songs: filter and draw, worst keystroke",
+        worst,
+        FRAME_MS,
+    );
+    let mut worst: f64 = 0.0;
+    for key in [
+        SortKey::Title,
+        SortKey::Artist,
+        SortKey::Artist,
+        SortKey::Album,
+        SortKey::Time,
+        SortKey::Time,
+    ] {
+        let start = Instant::now();
+        rt.update(move |s, _| s.sort_by(key));
+        rt.frame(1.0 / 120.0);
+        worst = worst.max(ms(start));
+    }
+    rt.update(|s, _| s.sort_by(SortKey::Time));
+    report.row(
+        "Sort Songs: sort 50k and draw, worst column",
+        worst,
+        FRAME_MS,
+    );
+
     // Scrolling the full song list and the album grid.
     for (label, nav) in [("Songs", Nav::Songs), ("Albums", Nav::Albums)] {
         rt.update(move |s, _| s.go(nav));
         rt.frame(1.0 / 120.0);
-        let (first, remounts) = (
-            if label == "Songs" {
-                "track-0"
-            } else {
-                "album-l.0"
-            },
-            rt.stats.remounts,
-        );
+        let first = if label == "Songs" {
+            "track-0".to_owned()
+        } else {
+            format!(
+                "album-{}",
+                rt.state.lib.albums[rt.state.grid[0] as usize].id
+            )
+        };
+        let (first, remounts) = (first.as_str(), rt.stats.remounts);
         assert!(rt.find(first).is_some(), "{label} starts at the top");
         let mut frames = Vec::with_capacity(600);
         for i in 0..600 {

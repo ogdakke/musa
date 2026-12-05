@@ -109,10 +109,12 @@ fn main() {
             .and_then(|store| sync::load_library(&store))
             .unwrap_or_default(),
         auth: musickit::auth_status(),
+        prefs: musa::prefs::Prefs::load(musa::prefs::Prefs::default_path()),
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
         auth: musickit::AuthStatus::NotDetermined,
+        prefs: musa::prefs::Prefs::in_memory(),
     };
     let app = musa::app(
         move || boot.join().unwrap_or_else(|_| fallback()),

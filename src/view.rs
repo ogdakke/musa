@@ -4,18 +4,20 @@
 use std::borrow::Cow;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, col, el, icon, row, text, text_input,
+    Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text,
+    text_input,
 };
 use rune_kit::{Kit, ScrollBar};
 
 use crate::art::Size;
 use crate::model::Song;
 use crate::musickit::AuthStatus;
+use crate::prefs::{AlbumSort, SortKey};
 use crate::theme::{Theme, icons, radius, size, space, type_};
 use crate::{Account, Nav, State};
 
-/// Tile height: artwork, then the title and one line under it.
-const TILE_H: f32 = size::TILE + space::S1H + 16.0 + 1.0 + 15.0;
+/// What a tile adds under its artwork: the title and one line under it.
+const TILE_TEXT_H: f32 = space::S1H + 16.0 + 1.0 + 15.0;
 const HEAD_H: f32 = 24.0;
 
 /// rune-kit's kit, used only for scroll bars. Built once per appearance.
@@ -50,13 +52,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .window_drag()
             .child(message.build(t));
     }
+    let content_w = cx.window_size().0 - size::SIDEBAR - 1.0;
     let content = if s.query().is_some() {
         track_page(s, look)
     } else {
         match &s.nav {
             Nav::Songs | Nav::Album(_) | Nav::Playlist(_) => track_page(s, look),
             Nav::Artists => artists(s, look),
-            Nav::RecentlyAdded | Nav::Albums | Nav::Artist(_) => album_grid(s, look),
+            Nav::RecentlyAdded | Nav::Albums | Nav::Artist(_) => album_grid(s, look, content_w),
         }
     };
     row()
@@ -119,7 +122,12 @@ fn search_field(s: &State, t: &Theme) -> El {
         .color(t.text_primary)
         .placeholder("Search", t.text_secondary)
         .on_edit(|s: &mut State| &mut s.search)
-        .on_input_change(|s: &mut State, _| s.refresh());
+        .on_input_change(|s: &mut State, tx| {
+            tx.instant();
+            s.filter = TextEdit::new("");
+            s.page += 1;
+            s.refresh();
+        });
     row()
         .key("search-field")
         .w_full()
@@ -131,6 +139,59 @@ fn search_field(s: &State, t: &Theme) -> El {
         .center_y()
         .child(icon(&icons::SEARCH, size::ICON).color(t.text_secondary))
         .child(input)
+}
+
+/// The field that narrows the list on screen.
+fn filter_field(s: &State, t: &Theme) -> El {
+    let input = text_input(&s.filter, type_::BODY)
+        .key("filter")
+        .label("Filter")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(t.text_primary)
+        .placeholder("Filter", t.text_secondary)
+        .on_edit(|s: &mut State| &mut s.filter)
+        .on_input_change(|s: &mut State, tx| {
+            tx.instant();
+            s.refresh();
+        });
+    row()
+        .key("filter-field")
+        .w(180.0)
+        .h(size::CONTROL)
+        .px(space::S2)
+        .radius(radius::MD)
+        .fill(t.fill_control)
+        .center_y()
+        .child(input)
+}
+
+/// The line above a list: what it holds on the left, the filter on the right.
+fn tools(s: &State, t: &Theme, left: El) -> El {
+    row()
+        .key("tools")
+        .w_full()
+        .px(space::S8)
+        .pb(space::S3)
+        .gap(space::S3)
+        .center_y()
+        .child(left)
+        .child(el().grow(1.0))
+        .child(filter_field(s, t))
+}
+
+/// "1,234 songs".
+fn count(n: usize, noun: &str) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("{grouped} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 fn side_head(t: &Theme, title: &str) -> El {
@@ -160,7 +221,10 @@ fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: 
             Color::TRANSPARENT
         })
         .press_on_down()
-        .on_press(move |s: &mut State| s.go(nav.clone()))
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            s.go(nav.clone());
+        })
         .child(lead)
         .child(
             text(label.to_owned())
@@ -286,13 +350,37 @@ fn time_cell(label: String, color: Color, style: rune::TextStyle) -> El {
         .child(text(label).font(style).color(color))
 }
 
-fn song_head(s: &State, t: &Theme) -> El {
-    let cell = |label: &str| {
-        text(label.to_owned())
-            .font(type_::SECTION)
-            .color(t.text_secondary)
-            .truncate()
+/// A column heading. A click sorts by it, a second flips it, a third restores the list's order.
+fn head_cell(s: &State, t: &Theme, label: &str, key: SortKey) -> El {
+    let arrow = match s.sort() {
+        Some(sort) if sort.key == key => {
+            if sort.descending {
+                " ↓"
+            } else {
+                " ↑"
+            }
+        }
+        _ => "",
     };
+    let active = !arrow.is_empty();
+    text(format!("{label}{arrow}"))
+        .key(format!("sort-{label}"))
+        .role("button")
+        .label(format!("Sort by {label}"))
+        .font(type_::SECTION)
+        .color(if active {
+            t.text_primary
+        } else {
+            t.text_secondary
+        })
+        .press_on_down()
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            s.sort_by(key);
+        })
+}
+
+fn song_head(s: &State, t: &Theme) -> El {
     let mut head = row()
         .key("song-head")
         .w_full()
@@ -300,21 +388,34 @@ fn song_head(s: &State, t: &Theme) -> El {
         .px(space::S2)
         .gap(space::S3)
         .center_y();
+    let names = |with_artist: bool| {
+        let mut cells = row().grow(2.0).min_w(0.0).gap(space::S3).child(head_cell(
+            s,
+            t,
+            "Song",
+            SortKey::Title,
+        ));
+        if with_artist {
+            cells = cells.child(head_cell(s, t, "Artist", SortKey::Artist));
+        }
+        cells
+    };
     if compact(s) {
-        head = head
-            .child(el().w(20.0))
-            .child(cell("Song").grow(2.0).min_w(0.0));
+        head = head.child(el().w(20.0)).child(names(false));
     } else {
-        head = head
-            .child(el().w(size::ROW_ART))
-            .child(cell("Song").grow(2.0).min_w(0.0))
-            .child(cell("Album").grow(1.4).min_w(0.0));
+        head = head.child(el().w(size::ROW_ART)).child(names(true)).child(
+            row()
+                .grow(1.4)
+                .min_w(0.0)
+                .child(head_cell(s, t, "Album", SortKey::Album)),
+        );
     }
-    head.child(time_cell(
-        "Time".to_owned(),
-        t.text_secondary,
-        type_::SECTION,
-    ))
+    head.child(
+        row()
+            .w(40.0)
+            .justify_end()
+            .child(head_cell(s, t, "Time", SortKey::Time)),
+    )
 }
 
 fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
@@ -335,20 +436,28 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
         .radius(radius::SM)
         .center_y()
         .press_on_down()
-        .on_press(move |s: &mut State| s.selected = Some(i));
+        .on_press_tx(move |s: &mut State, tx| {
+            // No animation: selection answers in the frame of the press.
+            tx.instant();
+            s.selected = Some(i);
+        });
     line = if selected {
         line.fill(t.accent_fill)
     } else {
-        line.hover(t.fill_hover)
+        line.fill(Color::TRANSPARENT).hover(t.fill_hover)
     };
-    // A hairline above every row but the first. Hidden under a selected row.
-    if i > 0 && !selected && s.selected != Some(i - 1) {
-        line = line.child(
-            el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
-                .h(1.0)
-                .fill(t.separator),
-        );
-    }
+    // A hairline above every row but the first, hidden next to a selected row. The element is
+    // always there, so selecting a row changes colours and nothing else.
+    let hairline = i > 0 && !selected && s.selected != Some(i - 1);
+    line = line.child(
+        el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
+            .h(1.0)
+            .fill(if hairline {
+                t.separator
+            } else {
+                Color::TRANSPARENT
+            }),
+    );
     let title = text(song.name.clone())
         .font(type_::BODY)
         .color(primary)
@@ -463,7 +572,7 @@ fn track_page(s: &State, look: Look) -> El {
     let t = look.t;
     let count = s.track_count();
     let mut page = col()
-        .key(format!("tracks-{}", s.rev))
+        .key(format!("tracks-{}", s.page))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -472,7 +581,8 @@ fn track_page(s: &State, look: Look) -> El {
             stick_bottom: false,
         });
     let on_page = s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_));
-    if count == 0 {
+    let filtering = !s.filter.text.trim().is_empty();
+    if count == 0 && !filtering {
         let message = match s.query() {
             Some(query) => Message::new(
                 "No Results",
@@ -488,6 +598,14 @@ fn track_page(s: &State, look: Look) -> El {
         Some(header) if on_page => page.child(header),
         _ => page.child(title_block(t, page_title(s))),
     };
+    let tally = text(self::count(count, "song"))
+        .font(type_::CALLOUT)
+        .color(t.text_secondary);
+    page = page.child(tools(s, t, tally));
+    if count == 0 {
+        let message = format!("Nothing here matches “{}”.", s.filter.text.trim());
+        return page.child(Message::new("No Results", message).build(t));
+    }
     let rows = col()
         .key("track-rows")
         .w_full()
@@ -501,7 +619,7 @@ fn track_page(s: &State, look: Look) -> El {
                 None => el().h(row_height(s)),
             },
         )
-        .virtual_rows_version((s.rev, s.selected));
+        .virtual_rows_version(s.rev);
     // The list runs wider than the text around it, so a row's highlight has room.
     let list = col()
         .w_full()
@@ -513,31 +631,27 @@ fn track_page(s: &State, look: Look) -> El {
 
 // ---------------------------------------------------------------- grids
 
-fn album_tile(s: &State, t: &Theme, i: usize) -> El {
+fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
     let Some(album) = s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) else {
-        return el().size(size::TILE, TILE_H);
+        return el().size(side, side + TILE_TEXT_H);
     };
     let id = album.id.clone();
     col()
         .role("button")
         .label(album.name.clone())
-        .size(size::TILE, TILE_H)
+        .size(side, side + TILE_TEXT_H)
         .press_on_down()
-        .on_press(move |s: &mut State| s.go(Nav::Album(id.clone())))
-        .child(artwork(
-            s,
-            t,
-            &album.artwork,
-            Size::Tile,
-            size::TILE,
-            radius::SM,
-        ))
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            s.go(Nav::Album(id.clone()));
+        })
+        .child(artwork(s, t, &album.artwork, Size::Tile, side, radius::SM))
         .child(
             text(album.name.clone())
                 .font(type_::BODY)
                 .color(t.text_primary)
                 .truncate()
-                .w(size::TILE)
+                .w(side)
                 .mt(space::S1H),
         )
         .child(
@@ -545,15 +659,62 @@ fn album_tile(s: &State, t: &Theme, i: usize) -> El {
                 .font(type_::CALLOUT)
                 .color(t.text_secondary)
                 .truncate()
-                .w(size::TILE)
+                .w(side)
                 .mt(1.0),
         )
 }
 
-fn album_grid(s: &State, look: Look) -> El {
+/// How many columns fit `width`, and how wide each tile is so they fill it exactly. Tiles are at
+/// least `size-tile` wide.
+pub fn grid_columns(width: f32) -> (usize, f32) {
+    let columns = (((width + space::S4) / (size::TILE + space::S4)).floor() as usize).max(1);
+    let side = (width - space::S4 * (columns - 1) as f32) / columns as f32;
+    // Whole pixels at 2x, so tile edges stay sharp.
+    (columns, (side * 2.0).floor() / 2.0)
+}
+
+/// The ways to order a grid of albums, as a row of labels. The current one is in the accent.
+fn album_sorts(s: &State, t: &Theme) -> El {
+    let mut chips = row().key("album-sorts").gap(space::S3).center_y();
+    for (label, sort) in [
+        ("Title", AlbumSort::Title),
+        ("Artist", AlbumSort::Artist),
+        ("Year", AlbumSort::Year),
+        ("Date Added", AlbumSort::Added),
+    ] {
+        let active = s.prefs.album_sort == sort;
+        chips = chips.child(
+            text(label)
+                .key(format!("album-sort-{label}"))
+                .role("button")
+                .label(format!("Sort by {label}"))
+                .font(if active {
+                    type_::BODY_STRONG
+                } else {
+                    type_::BODY
+                })
+                .color(if active { t.accent } else { t.text_secondary })
+                .press_on_down()
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.instant();
+                    s.sort_albums(sort);
+                }),
+        );
+    }
+    chips
+}
+
+fn album_grid(s: &State, look: Look, content_w: f32) -> El {
     let t = look.t;
+    let left = if s.nav == Nav::RecentlyAdded {
+        text(count(s.grid.len(), "album"))
+            .font(type_::CALLOUT)
+            .color(t.text_secondary)
+    } else {
+        album_sorts(s, t)
+    };
     let page = col()
-        .key(format!("grid-{}", s.rev))
+        .key(format!("grid-{}", s.page))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -561,24 +722,34 @@ fn album_grid(s: &State, look: Look) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(title_block(t, page_title(s)));
+        .child(title_block(t, page_title(s)))
+        .child(tools(s, t, left));
     if s.grid.is_empty() {
-        return page;
+        let filter = s.filter.text.trim();
+        if filter.is_empty() {
+            return page;
+        }
+        return page.child(
+            Message::new("No Results", format!("Nothing here matches “{filter}”.")).build(t),
+        );
     }
+    let (columns, side) = grid_columns(content_w - 2.0 * space::S8);
     let grid = col()
         .key("album-grid")
         .w_full()
         .gaps(space::S5, space::S4)
         .virtual_grid(
             s.grid.len(),
-            (size::TILE, TILE_H),
+            (side, side + TILE_TEXT_H),
             |s: &State, i| match s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) {
                 Some(album) => Cow::Owned(format!("album-{}", album.id)),
                 None => Cow::Owned(format!("gone-{i}")),
             },
-            move |s: &State, i| album_tile(s, t, i),
+            move |s: &State, i| album_tile(s, t, i, side),
         )
-        .virtual_rows_version(s.rev);
+        .virtual_grid_cols(columns)
+        // Resizing changes the tile size, so the tiles are rebuilt with the width.
+        .virtual_rows_version((s.rev, side.to_bits()));
     page.child(col().w_full().px(space::S8).child(grid))
         .scroll_bar(look.k)
 }
@@ -590,13 +761,26 @@ fn artists(s: &State, look: Look) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
-            s.lib.artists.len(),
+            s.artist_rows.len(),
             size::ROW_COMPACT,
-            |s: &State, i| Cow::Owned(format!("artist-{}", s.lib.artists[i].id)),
+            |s: &State, i| match s
+                .artist_rows
+                .get(i)
+                .and_then(|&a| s.lib.artists.get(a as usize))
+            {
+                Some(artist) => Cow::Owned(format!("artist-{}", artist.id)),
+                None => Cow::Owned(format!("gone-{i}")),
+            },
             move |s: &State, i| {
-                let artist = &s.lib.artists[i];
+                let Some(artist) = s
+                    .artist_rows
+                    .get(i)
+                    .and_then(|&a| s.lib.artists.get(a as usize))
+                else {
+                    return el().h(size::ROW_COMPACT);
+                };
                 let name = artist.name.clone();
-                let mut line = row()
+                row()
                     .role("button")
                     .label(artist.name.clone())
                     .w_full()
@@ -606,23 +790,31 @@ fn artists(s: &State, look: Look) -> El {
                     .center_y()
                     .hover(t.fill_hover)
                     .press_on_down()
-                    .on_press(move |s: &mut State| s.go(Nav::Artist(name.clone())));
-                if i > 0 {
-                    line = line.child(
+                    .on_press_tx(move |s: &mut State, tx| {
+                        tx.instant();
+                        s.go(Nav::Artist(name.clone()));
+                    })
+                    .child(
                         el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
                             .h(1.0)
-                            .fill(t.separator),
-                    );
-                }
-                line.child(
-                    text(artist.name.clone())
-                        .font(type_::BODY)
-                        .color(t.text_primary)
-                        .truncate(),
-                )
+                            .fill(if i > 0 {
+                                t.separator
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .child(
+                        text(artist.name.clone())
+                            .font(type_::BODY)
+                            .color(t.text_primary)
+                            .truncate(),
+                    )
             },
         )
         .virtual_rows_version(s.rev);
+    let tally = text(count(s.artist_rows.len(), "artist"))
+        .font(type_::CALLOUT)
+        .color(t.text_secondary);
     col()
         .key("artists")
         .w_full()
@@ -633,6 +825,7 @@ fn artists(s: &State, look: Look) -> El {
             stick_bottom: false,
         })
         .child(title_block(t, page_title(s)))
+        .child(tools(s, t, tally))
         .child(col().w_full().px(space::S8 - space::S2).child(rows))
         .scroll_bar(look.k)
 }

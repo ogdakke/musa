@@ -56,6 +56,7 @@ fn runtime(lib: Library) -> Runtime<State> {
         move || Boot {
             lib,
             auth: AuthStatus::NotDetermined,
+            prefs: musa::prefs::Prefs::in_memory(),
         },
         dir,
     )
@@ -127,4 +128,94 @@ fn searching_lists_matches_and_navigating_leaves_search() {
     go(&mut rt, Nav::Songs);
     assert!(rt.state.query().is_none());
     assert_eq!(rt.state.track_count(), 500);
+}
+
+fn type_text(rt: &mut Runtime<State>, text: &str) {
+    for c in text.chars() {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(c.to_string()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn typing_in_the_filter_narrows_the_list_and_keeps_the_field() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    rt.click("filter");
+    rt.frame(1.0 / 60.0);
+    type_text(&mut rt, "album 49");
+    assert_eq!(
+        rt.state.filter.text, "album 49",
+        "every key reached the field"
+    );
+    assert_eq!(
+        rt.state.track_count(),
+        15,
+        "as search: both words, in any field"
+    );
+    go(&mut rt, Nav::Albums);
+    assert!(
+        rt.state.filter.text.is_empty(),
+        "the filter belongs to the view it was typed in"
+    );
+    rt.click("filter");
+    rt.frame(1.0 / 60.0);
+    type_text(&mut rt, "album 4");
+    assert_eq!(rt.state.grid.len(), 14, "Album 4, 14, 24, 34 and 40 to 49");
+}
+
+#[test]
+fn a_column_heading_sorts_and_the_sort_is_remembered() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let first = |rt: &Runtime<State>| {
+        rt.state
+            .track(0)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(first(&rt), "Song 0");
+    rt.click("sort-Song");
+    rt.frame(1.0 / 60.0);
+    rt.click("sort-Song");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(first(&rt), "Song 99", "descending by title");
+    go(&mut rt, Nav::Albums);
+    go(&mut rt, Nav::Songs);
+    assert_eq!(first(&rt), "Song 99", "the list comes back sorted");
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(first(&rt), "Song 7", "a playlist keeps its own order");
+}
+
+#[test]
+fn selecting_a_song_moves_nothing() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let before: Vec<_> = (0..6).map(|i| rt.find(&format!("track-{i}"))).collect();
+    rt.click("track-2");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(2));
+    assert!(
+        !rt.animating,
+        "selection is a colour change, not an animation"
+    );
+    let after: Vec<_> = (0..6).map(|i| rt.find(&format!("track-{i}"))).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn the_grid_fills_the_width_at_any_window_size() {
+    for width in [500.0_f32, 715.5, 900.0, 1244.0, 1890.0] {
+        let (columns, side) = musa::view::grid_columns(width);
+        let used = columns as f32 * side + (columns - 1) as f32 * 16.0;
+        assert!(
+            side >= 160.0,
+            "{width}: tiles never shrink under the token size"
+        );
+        assert!(width - used < columns as f32, "{width}: {used} used");
+    }
 }
