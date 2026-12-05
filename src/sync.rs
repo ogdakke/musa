@@ -87,8 +87,10 @@ pub fn sync_playlist_tracks(
             jobs.into_iter().map(|job| job.join()).collect()
         });
         for (id, tracks) in batch.iter().zip(fetched) {
-            let Ok(tracks) = tracks else { continue };
-            store.replace_playlist_tracks(id, &tracks?)?;
+            // A playlist that fails stays stale and is asked for again next sync. It doesn't
+            // stop the others, or what the sync does after them.
+            let Ok(Ok(tracks)) = tracks else { continue };
+            store.replace_playlist_tracks(id, &tracks)?;
             done(id);
         }
     }

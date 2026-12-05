@@ -17,6 +17,8 @@ pub struct Library {
     pub playlist_tracks: HashMap<String, Vec<Song>>,
     /// One lowercased "name artist album" string per song, for search.
     haystacks: Vec<String>,
+    /// Each album's name and artist, lowercased, for filtering and search.
+    album_haystacks: Vec<String>,
     /// Song indices of each album, in disc and track order.
     album_songs: HashMap<String, Vec<u32>>,
     /// Album indices, newest addition first.
@@ -98,6 +100,10 @@ impl Library {
             playlists,
             artists,
         } = snapshot;
+        let album_haystacks = albums
+            .iter()
+            .map(|album| format!("{}\n{}", album.name, album.artist).to_lowercase())
+            .collect();
         let haystacks = songs
             .iter()
             .map(|s| format!("{}\n{}\n{}", s.name, s.artist, s.album).to_lowercase())
@@ -173,9 +179,10 @@ impl Library {
             ranks(&songs, |s| sort_text(&s.name)),
             ranks(&songs, |s| {
                 format!(
-                    "{}\n{}\n{:04}",
+                    "{}\n{}\n{:02}{:04}",
                     sort_text(&s.artist),
                     sort_text(&s.album),
+                    s.disc_no,
                     s.track_no
                 )
             }),
@@ -191,6 +198,7 @@ impl Library {
             artists,
             playlist_tracks,
             haystacks,
+            album_haystacks,
             album_songs,
             recent_albums,
             ranks,
@@ -270,7 +278,7 @@ impl Library {
         let album = |i: u32| &self.albums[i as usize];
         if !words.is_empty() {
             indices.retain(|&i| {
-                let haystack = format!("{}\n{}", album(i).name, album(i).artist).to_lowercase();
+                let haystack = &self.album_haystacks[i as usize];
                 words.iter().all(|w| haystack.contains(w.as_str()))
             });
         }

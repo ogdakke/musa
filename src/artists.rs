@@ -14,6 +14,16 @@ use crate::model::Song;
 /// Artists kept at most.
 const MAX: usize = 4000;
 
+/// How old an artist page gets before opening it fetches it again: a day. New releases show
+/// up on the page by the next day.
+const REFRESH_AFTER: u64 = 24 * 60 * 60;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// An album, single or EP on an artist page.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +45,9 @@ pub struct Page {
     pub latest: Option<Release>,
     pub albums: Vec<Release>,
     pub singles: Vec<Release>,
+    /// When the page was fetched, in seconds since 1970. 0 for pages saved before this was
+    /// kept, which count as old.
+    pub fetched: u64,
 }
 
 impl Page {
@@ -95,7 +108,19 @@ impl Artists {
         self.map.contains_key(&key(name))
     }
 
-    pub fn insert(&mut self, name: &str, page: Page) {
+    /// Whether the page, or the word that Apple has no such artist, was fetched within
+    /// `REFRESH_AFTER`. An older one still shows, and is fetched again when opened.
+    pub fn fresh(&self, name: &str) -> bool {
+        self.map
+            .get(&key(name))
+            .is_some_and(|page| now().saturating_sub(page.fetched) < REFRESH_AFTER)
+    }
+
+    /// Keeps a page just fetched.
+    pub fn insert(&mut self, name: &str, mut page: Page) {
+        if page.fetched == 0 {
+            page.fetched = now();
+        }
         while self.map.len() >= MAX {
             let Some(old) = self.map.keys().next().cloned() else {
                 break;

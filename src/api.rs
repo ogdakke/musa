@@ -615,6 +615,7 @@ impl Client {
             latest,
             albums,
             singles,
+            fetched: 0,
         })
     }
 
