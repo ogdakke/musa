@@ -55,7 +55,8 @@ fn connect() -> Account {
 }
 
 /// `--auth-check` reports what MusicKit gives this build without prompting; `--auth-request`
-/// also asks for consent and fetches a user token. Both print to stdout and exit.
+/// also asks for consent and fetches a user token. Both print to stdout and exit. Launch them
+/// with `open` so macOS attributes the request to Musa and not to the terminal.
 fn auth_cli(request: bool) {
     println!("authorization: {:?}", musickit::auth_status());
     match musickit::developer_token(false) {
@@ -74,8 +75,14 @@ fn auth_cli(request: bool) {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some("--auth-check") => return auth_cli(false),
-        Some("--auth-request") => return auth_cli(true),
+        Some(mode @ ("--auth-check" | "--auth-request")) => {
+            let request = mode == "--auth-request";
+            std::thread::spawn(move || {
+                auth_cli(request);
+                std::process::exit(0);
+            });
+            musickit::run_main_loop();
+        }
         _ => {}
     }
     let app = App::new(AppSpec::new(

@@ -18,6 +18,20 @@ unsafe extern "C" {
     fn musa_can_play_catalog(ctx: *mut c_void, cb: Callback);
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRunLoopRun();
+}
+
+/// Runs the main run loop forever. MusicKit hops to the main thread to show the consent dialog,
+/// so a command-line mode has to keep the loop turning while a worker thread makes the calls.
+/// The app proper doesn't need this: Rune runs the loop.
+pub fn run_main_loop() -> ! {
+    // SAFETY: called on the main thread, which owns the main run loop.
+    unsafe { CFRunLoopRun() };
+    unreachable!("the main run loop has no reason to stop")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthStatus {
     NotDetermined,
@@ -93,11 +107,12 @@ pub fn developer_token(ignore_cache: bool) -> Result<String, String> {
 
 /// Both tokens. Blocks. Pass `ignore_cache` after the API answers 401 or 403.
 pub fn tokens(ignore_cache: bool) -> Result<Tokens, String> {
-    let developer = developer_token(ignore_cache)?;
+    let developer = developer_token(ignore_cache).map_err(|e| format!("developer token: {e}"))?;
     let c_developer = CString::new(developer.clone()).map_err(|e| e.to_string())?;
     // SAFETY: `c_developer` outlives the call; the shim copies it before returning.
     let user =
-        call(|ctx, cb| unsafe { musa_user_token(c_developer.as_ptr(), ignore_cache, ctx, cb) })?;
+        call(|ctx, cb| unsafe { musa_user_token(c_developer.as_ptr(), ignore_cache, ctx, cb) })
+            .map_err(|e| format!("user token: {e}"))?;
     Ok(Tokens { developer, user })
 }
 

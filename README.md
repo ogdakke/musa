@@ -16,9 +16,11 @@ Needs Xcode, macOS 14 or later, and a paid Apple Developer membership.
 
 ```sh
 scripts/bundle
-target/Musa.app/Contents/MacOS/musa --auth-request
+open -W -n target/Musa.app --stdout /dev/stdout --stderr /dev/stderr --args --auth-request
 open target/Musa.app
 ```
+
+Launch through `open` so macOS attributes the consent request to Musa and not to the terminal.
 
 `--auth-check` prints the authorization state and tries the developer token without showing
 the consent dialog. `--auth-request` also asks for consent and fetches the user token.
