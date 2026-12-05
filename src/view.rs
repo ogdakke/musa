@@ -240,8 +240,9 @@ fn shell_over(
         Some(backdrop) => (Some(backdrop.el), Some(backdrop.scrolled)),
         None => (None, None),
     };
+    let scrolled_to = s.scroll_y.clone();
     let scroll = col()
-        .key(key)
+        .key(key.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -250,7 +251,17 @@ fn shell_over(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        // A page mounts at its top. One that Back or Forward returned to goes back to where
+        // it was scrolled.
+        .on_mount(move |s: &mut State, tx| match s.restore_scroll.take() {
+            Some(y) => {
+                s.scroll_y.set(y);
+                tx.scroll_to_y(key.clone(), y);
+            }
+            None => s.scroll_y.set(0.0),
+        })
         .on_scroll_offset(move |at: ScrollPos| {
+            scrolled_to.set(at.offset[1]);
             follow.set((at.offset[1] / 24.0).clamp(0.0, 1.0));
             if let Some(scrolled) = &scrolled {
                 scrolled(at.offset[1]);

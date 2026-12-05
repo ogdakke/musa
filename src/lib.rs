@@ -142,12 +142,20 @@ impl Found {
     }
 }
 
-/// One step of Back and Forward: a view, and the search over it if there was one, so Back
-/// from a search result returns to the results.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One step of Back and Forward: a view, the search over it if there was one, and how far
+/// down it was scrolled, so Back returns to the same results at the same spot.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub nav: Nav,
     pub search: String,
+    pub scroll: f32,
+}
+
+impl Place {
+    /// The same view and search, wherever it is scrolled.
+    pub fn same_as(&self, other: &Place) -> bool {
+        self.nav == other.nav && self.search == other.search
+    }
 }
 
 pub struct State {
@@ -170,6 +178,11 @@ pub struct State {
     /// Where Back and Forward lead.
     pub back: Vec<Place>,
     pub forward: Vec<Place>,
+    /// How far down the page on screen is scrolled, in points. The page's scroll area keeps it
+    /// up to date, and Back and Forward save it with each place.
+    pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where the next page to mount should scroll to: a place Back or Forward returned to.
+    pub restore_scroll: Option<f32>,
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
@@ -260,6 +273,8 @@ impl State {
             fetching: None,
             back: Vec::new(),
             forward: Vec::new(),
+            scroll_y: Default::default(),
+            restore_scroll: None,
             swipe: (0.0, 0.0, false),
             swipe_coasts: false,
             swipe_done: None,
@@ -321,6 +336,7 @@ impl State {
         Place {
             nav: self.nav.clone(),
             search: self.query().unwrap_or_default().to_owned(),
+            scroll: self.scroll_y.get(),
         }
     }
 
@@ -331,6 +347,8 @@ impl State {
             self.search = TextEdit::new(place.search);
             self.search_changed();
         }
+        // The page mounts at the top and scrolls back to where it was (`view::shell_over`).
+        self.restore_scroll = (place.scroll > 0.0).then_some(place.scroll);
     }
 
     /// Back to the place before this one.
@@ -743,7 +761,7 @@ impl State {
                 // Only if the user hasn't searched, asked for another album or gone anywhere
                 // else since.
                 if latest.load(Ordering::Relaxed) == seq
-                    && s.place() == asked_from
+                    && s.place().same_as(&asked_from)
                     && s.remote_item(&id).is_some()
                 {
                     s.go(Nav::Remote(id));
@@ -755,6 +773,9 @@ impl State {
     /// Shows `nav` without touching the history.
     fn show(&mut self, nav: Nav) {
         self.swipe = (0.0, 0.0, false);
+        // A new page opens at its top.
+        self.scroll_y.set(0.0);
+        self.restore_scroll = None;
         self.nav = nav;
         self.search = TextEdit::new("");
         self.catalog.clear();

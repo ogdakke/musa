@@ -721,6 +721,36 @@ fn back_from_a_search_result_returns_to_the_results() {
 }
 
 #[test]
+fn back_and_forward_keep_where_each_page_was_scrolled() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let key = format!("tracks-{}", rt.state.page);
+    rt.update(move |_, tx| tx.scroll_to_y(key, 3000.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let down = rt.state.scroll_y.get();
+    assert!(down > 2000.0, "scrolled: {down}");
+    assert!(rt.find("track-0").is_none());
+    go(&mut rt, Nav::Albums);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scroll_y.get(), 0.0, "a new place opens at its top");
+    rt.click("nav-back");
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.nav, Nav::Songs);
+    assert!((rt.state.scroll_y.get() - down).abs() < 1.0);
+    assert!(rt.find("track-0").is_none(), "still down the list");
+    rt.click("nav-forward");
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.nav, Nav::Albums);
+    assert_eq!(rt.state.scroll_y.get(), 0.0);
+}
+
+#[test]
 fn search_finds_artists_albums_and_playlists_by_name() {
     let mut rt = runtime(library());
     rt.update(|s, _| {
