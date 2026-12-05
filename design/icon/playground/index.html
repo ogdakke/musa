@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Musa Icon Playground</title>
+<style>
+/* VOICE: a quiet Mac tool. Grey chrome, one red, the icon does the talking.
+   IDEA: an icon on a desktop. The stage is wallpaper, the tile sits on it as it would in the Dock.
+   PICTURE: the live liquid metal tile, large, with every appearance and size beside it.
+   COLOUR and TYPE: Musa's tokens (grey surfaces, accent #e01a3c), the system font, 13px controls.
+   LAYOUT: stage left and controls right above 900px; variations in a scroller underneath. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#1e1e1e);--side:light-dark(#f0f0f0,#262626);--raised:light-dark(#ffffff,#2c2c2e);
+  --ink:light-dark(#1d1d1f,#f2f2f2);--ink2:light-dark(#68686d,#a8a8ad);--ink3:light-dark(#848489,#7c7c80);
+  --sep:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.1));--fill:light-dark(rgba(0,0,0,.06),rgba(255,255,255,.1));
+  --hover:light-dark(rgba(0,0,0,.05),rgba(255,255,255,.07));--accent:light-dark(#d5112e,#ff6b7c);--accent-fill:#e01a3c}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:16px max(2.5vw,16px);border-bottom:1px solid var(--sep)}
+header h1{font-size:22px;line-height:1.1;margin:0;font-weight:700}
+header p{margin:2px 0 0;color:var(--ink2);max-width:62ch}
+.grow{flex:1 1 320px}
+.status{color:var(--ink2);font-variant-numeric:tabular-nums}
+.status b{color:var(--ink);font-weight:600}
+.btn{height:32px;padding:0 14px;border-radius:7px;border:0;background:var(--fill);cursor:pointer;white-space:nowrap}
+.btn:hover{background:light-dark(rgba(0,0,0,.1),rgba(255,255,255,.14))}
+.btn.primary{background:var(--accent-fill);color:#fff}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn:focus-visible,select:focus-visible,input:focus-visible,.card:focus-visible,.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn[hidden]{display:none}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:calc(100vh - 140px)}
+.stage{position:relative;overflow:hidden;padding:clamp(24px,4vw,48px) 16px;display:flex;flex-direction:column;align-items:center;gap:22px;
+  background:radial-gradient(60% 50% at 18% 20%,#f08a4b 0,transparent 70%),radial-gradient(55% 60% at 85% 30%,#2a7fa8 0,transparent 70%),
+  radial-gradient(70% 60% at 50% 100%,#0f3b4c 0,transparent 75%),linear-gradient(160deg,#f3b36b,#1b5c74 55%,#0b2733)}
+.stage.night{background:radial-gradient(60% 50% at 18% 20%,#7a3a1c 0,transparent 70%),radial-gradient(55% 60% at 85% 30%,#123f57 0,transparent 70%),linear-gradient(160deg,#3a2414,#0b2733 55%,#050f14)}
+.tile{position:relative;aspect-ratio:1;flex:none;filter:drop-shadow(0 10px 22px rgba(0,0,0,.28))}
+.tile .clip{position:absolute;inset:0;clip-path:url(#sq);-webkit-clip-path:url(#sq)}
+.tile .bg,.tile .metal,.tile .ink,.tile .tint,.tile .rim{position:absolute;inset:0}
+.tile .metal canvas,.tile .metal img{width:100%;height:100%;display:block}
+.tile .ink{-webkit-mask-size:100% 100%;mask-size:100% 100%}
+.tile .tint{display:none;mix-blend-mode:color}
+.tile .rim{width:100%;height:100%;overflow:visible}
+.tile.clear .bg{background:rgba(255,255,255,.2)!important;backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5)}
+.tile.clear .metal{filter:grayscale(1) brightness(1.35) contrast(.9);opacity:.88}
+.tile.clear .ink{background:rgba(255,255,255,.9)!important}
+.tile.tinted .bg{background:linear-gradient(#2b2b2e,#0c0c0d)!important}
+.tile.tinted .metal{filter:grayscale(1) brightness(1.1)}
+.tile.tinted .ink{background:#d9d9d9!important}
+.tile.tinted .tint{display:block;background:var(--tintc,#ff9f0a)}
+.big{width:clamp(200px,30vw,340px)}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.seg button{border:0;background:none;color:#fff;height:28px;padding:0 12px;border-radius:6px;cursor:pointer}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.28)}
+.panel{display:flex;flex-wrap:wrap;justify-content:center;gap:16px 28px;padding:14px 18px;border-radius:18px;background:rgba(255,255,255,.16);
+  backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4);border:1px solid rgba(255,255,255,.25);color:#fff}
+.panel figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:6px}
+.panel figcaption{font-size:11px;opacity:.85;white-space:nowrap}
+.row{display:flex;align-items:flex-end;gap:14px}
+.transport{display:flex;gap:10px;align-items:center;color:#fff}
+.transport .btn{background:rgba(0,0,0,.3);color:#fff}
+.note{color:rgba(255,255,255,.8);font-size:12px;text-align:center;max-width:60ch;margin:0}
+aside{border-left:1px solid var(--sep);background:var(--side);overflow:auto;max-height:calc(100vh - 70px);position:sticky;top:0}
+.fs{padding:14px 18px;border-bottom:1px solid var(--sep)}
+.fs h3{margin:0 0 8px;font-weight:600;color:var(--ink2);font-size:12px}
+.ctl{display:grid;grid-template-columns:96px minmax(0,1fr) 44px;align-items:center;gap:8px;min-height:30px}
+.ctl label{color:var(--ink)}
+.ctl output{text-align:right;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ctl.pair{grid-template-columns:96px 1fr 1fr}
+.ctl[hidden]{display:none}
+input[type=range]{width:100%;accent-color:#8e8e93;height:22px}
+input[type=color]{width:100%;height:24px;border:1px solid var(--sep);border-radius:6px;padding:0 2px;background:var(--raised)}
+select{height:26px;border-radius:6px;border:1px solid var(--sep);background:var(--raised);padding:0 6px;grid-column:span 2}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent-fill)}
+.variations{padding:18px max(2.5vw,16px) 28px;border-top:1px solid var(--sep)}
+.variations h2{font-size:15px;margin:0 0 12px}
+.strip{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding:4px 2px 10px}
+.card{flex:none;width:132px;scroll-snap-align:start;border:0;background:none;padding:8px;border-radius:12px;cursor:pointer;text-align:center}
+.card:hover{background:var(--hover)}
+.card[aria-current=true]{background:var(--fill)}
+.card .tile{width:100%;filter:drop-shadow(0 4px 8px rgba(0,0,0,.2))}
+.card span{display:block;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small{display:block;color:var(--accent);height:16px}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--raised);color:var(--ink);padding:8px 14px;border-radius:8px;
+  box-shadow:0 6px 24px rgba(0,0,0,.25);opacity:0;transition:opacity .2s ease-out;pointer-events:none}
+.toast.on{opacity:1}
+@media(max-width:900px){main{grid-template-columns:1fr}aside{border-left:0;max-height:none;position:static}}
+@media(prefers-reduced-motion:reduce){.toast{transition:none}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><clipPath id="sq" clipPathUnits="objectBoundingBox"><path id="sqp"/></clipPath>
+<linearGradient id="rimg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset=".45" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".35"/></linearGradient></defs></svg>
+<header>
+  <div class="grow">
+    <h1>Musa App Icon</h1>
+    <p>Liquid metal from Paper Shaders, layered for macOS Liquid Glass. Pick a variation, tune it, then sign off. Tweaks save as you go.</p>
+  </div>
+  <div class="status" id="status">Not signed off yet.</div>
+  <button class="btn" id="copy">Copy Settings</button>
+  <button class="btn" id="download" hidden>Download PNG</button>
+  <button class="btn primary" id="signoff">Sign Off…</button>
+</header>
+<main>
+  <section class="stage" id="stage" aria-label="Preview">
+    <div class="seg" role="group" aria-label="Appearance" id="aps"></div>
+    <div class="tile big" id="bigtile"></div>
+    <div class="transport">
+      <button class="btn" id="play">Play Flow</button>
+      <span id="frameout">Frame 4.00 s</span>
+    </div>
+    <div class="panel" aria-label="Every appearance and size">
+      <div class="row" id="apsmall"></div>
+      <div class="row" id="sizes"></div>
+    </div>
+    <p class="note">Play the flow to find a moment you like, then pause; the icon is that still frame. Clear and Tinted are approximations here. macOS draws the real ones, with real Liquid Glass, from the compiled Musa.icon.</p>
+  </section>
+  <aside id="controls" aria-label="Settings"></aside>
+</main>
+<section class="variations">
+  <h2>Variations</h2>
+  <div class="strip" id="strip"></div>
+</section>
+<div class="toast" id="toast" role="status"></div>
+<script type="module">
+import * as K from "./iconkit.js";
+{
+const $ = (id) => document.getElementById(id);
+$("sqp").setAttribute("d", K.squirclePath(1));
+const APS = [["default", "Default"], ["dark", "Dark"], ["clear", "Clear"], ["tinted", "Tinted"]];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const state = { configs: Object.fromEntries(K.PRESETS.map((p) => [p.id, K.clone(p)])), current: K.PRESETS[0].id, ap: "default", signoff: null, db: null };
+const cfg = () => state.configs[state.current];
+
+// One tile: background, metal, plate ink, tint wash and glass rim, clipped to the squircle.
+function makeTile(el, live) {
+  el.innerHTML = `<div class="clip"><div class="bg"></div><div class="metal">${live ? "" : "<img alt=''>"}</div><div class="ink"></div><div class="tint"></div></div>
+    <svg class="rim" viewBox="0 0 1 1" preserveAspectRatio="none"><path d="${K.squirclePath(1)}" fill="none" stroke="url(#rimg)" stroke-width=".012"/></svg>`;
+  return { el, bg: el.querySelector(".bg"), metal: el.querySelector(".metal"), ink: el.querySelector(".ink"), rim: el.querySelector(".rim") };
+}
+const glyphMasks = new Map();
+async function glyphMask(c) {
+  const key = K.glyphSVG(c);
+  if (!glyphMasks.has(key)) glyphMasks.set(key, K.rasterize(key, 512).then((b) => URL.createObjectURL(b)));
+  return glyphMasks.get(key);
+}
+async function paintTile(t, c, ap) {
+  const dark = ap === "dark" || (ap === "tinted");
+  const pair = dark ? c.tile.dark : c.tile.light;
+  t.el.className = t.el.className.replace(/\b(default|dark|clear|tinted)\b/g, "").trim() + " " + ap;
+  t.bg.style.background = `linear-gradient(${pair[0]},${pair[1]})`;
+  t.rim.style.display = c.glass.specular ? "" : "none";
+  if (c.mode === "plate") {
+    const url = await glyphMask(c);
+    t.ink.style.display = "";
+    t.ink.style.background = ap === "dark" ? c.ink.dark : c.ink.light;
+    t.ink.style.webkitMaskImage = t.ink.style.maskImage = `url(${url})`;
+  } else t.ink.style.display = "none";
+}
+
+// Stage
+const big = makeTile($("bigtile"), true);
+const view = new K.MetalView(big.metal, { ratio: 2 });
+$("aps").innerHTML = APS.map(([id, n]) => `<button aria-pressed="${id === state.ap}" data-ap="${id}">${n}</button>`).join("");
+$("aps").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.ap = b.dataset.ap;
+  for (const x of $("aps").children) x.setAttribute("aria-pressed", x === b);
+  $("stage").classList.toggle("night", state.ap === "dark");
+  paintTile(big, cfg(), state.ap);
+});
+const smalls = APS.map(([id, n]) => {
+  const f = document.createElement("figure");
+  f.innerHTML = `<div class="tile" style="width:72px"></div><figcaption>${n}</figcaption>`;
+  $("apsmall").append(f);
+  return { ap: id, t: makeTile(f.firstElementChild, false) };
+});
+const sizes = [64, 32, 16].map((px) => {
+  const f = document.createElement("figure");
+  f.innerHTML = `<div class="tile" style="width:${px}px"></div><figcaption>${px} pt</figcaption>`;
+  $("sizes").append(f);
+  return { ap: "default", t: makeTile(f.firstElementChild, false) };
+});
+
+let snapTimer;
+async function refreshStage() {
+  const c = cfg();
+  paintTile(big, c, state.ap);
+  for (const s of [...smalls, ...sizes]) paintTile(s.t, c, s.ap);
+  const ok = await view.set(c);
+  if (!ok || view.playing) return;
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(async () => {
+    const src = (await view.snapshot(256)).toDataURL();
+    for (const s of [...smalls, ...sizes]) s.t.metal.firstElementChild.src = src;
+    const card = cards.get(state.current);
+    if (card) { card.t.metal.firstElementChild.src = src; paintTile(card.t, c, "default"); }
+  }, 120);
+}
+
+$("play").addEventListener("click", () => {
+  const on = !view.playing;
+  view.play(on);
+  $("play").textContent = on ? "Pause Here" : "Play Flow";
+  if (!on) { set("metal.frame", Math.round(view.frameSeconds() * 100) / 100 % 30); syncControls(); }
+});
+setInterval(() => { if (view.playing) $("frameout").textContent = `Frame ${(view.frameSeconds() % 30).toFixed(2)} s`; }, 100);
+
+// Controls, described once and rendered with map().
+const glyphOpts = Object.entries(K.GLYPHS).map(([v, g]) => [v, g.name]);
+const SECTIONS = [
+  ["Shape", [
+    { k: "mode", type: "select", label: "Style", opts: [["glyph", "Metal glyph"], ["plate", "Metal plate"]] },
+    { k: "glyph", type: "select", label: "Glyph", opts: glyphOpts },
+    { k: "size", label: "Size", min: 0.4, max: 1.4, step: 0.01 },
+    { k: "y", label: "Offset", min: -0.2, max: 0.2, step: 0.005 },
+  ]],
+  ["Liquid Metal", [
+    { k: "metal.frame", label: "Frame", min: 0, max: 30, step: 0.05, unit: "s" },
+    { k: "metal.repetition", label: "Repetition", min: 1, max: 10, step: 0.1 },
+    { k: "metal.softness", label: "Softness", min: 0, max: 1, step: 0.01 },
+    { k: "metal.distortion", label: "Distortion", min: 0, max: 1, step: 0.01 },
+    { k: "metal.contour", label: "Contour", min: 0, max: 1, step: 0.01 },
+    { k: "metal.angle", label: "Angle", min: 0, max: 360, step: 1, unit: "°" },
+    { k: "metal.shiftRed", label: "Red Shift", min: -1, max: 1, step: 0.01 },
+    { k: "metal.shiftBlue", label: "Blue Shift", min: -1, max: 1, step: 0.01 },
+    { k: "metal.tint", type: "color", label: "Tint" },
+    { k: "metal.tintAmount", label: "Tint Amount", min: 0, max: 1, step: 0.01 },
+  ]],
+  ["Tile", [
+    { k: "tile.light", type: "pair", label: "Light" },
+    { k: "tile.dark", type: "pair", label: "Dark" },
+    { k: "ink.light", type: "color", label: "Glyph Light", plate: true },
+    { k: "ink.dark", type: "color", label: "Glyph Dark", plate: true },
+  ]],
+  ["Liquid Glass", [
+    { k: "glass.glyph", type: "check", label: "Glass Glyph" },
+    { k: "glass.specular", type: "check", label: "Specular" },
+    { k: "glass.shadow", type: "select", label: "Shadow", opts: [["neutral", "Neutral"], ["layer-color", "Layer Colour"], ["none", "None"]] },
+    { k: "glass.translucency", label: "Translucency", min: 0, max: 1, step: 0.01 },
+  ]],
+];
+const get = (k) => k.split(".").reduce((o, p) => o[p], cfg());
+function set(k, v) { const ps = k.split("."); const last = ps.pop(); ps.reduce((o, p) => o[p], cfg())[last] = v; changed(); }
+const fmt = (c, v) => (c.step >= 1 ? v : Number(v).toFixed(2)) + (c.unit || "");
+$("controls").innerHTML = SECTIONS.map(([title, ctls]) => `<section class="fs" aria-label="${title}"><h3>${title}</h3>${ctls.map((c) => {
+  const id = "c-" + c.k.replace(/\./g, "-");
+  const lab = `<label for="${id}">${c.label}</label>`;
+  if (c.type === "select") return `<div class="ctl" data-k="${c.k}"${c.plate ? " data-plate" : ""}>${lab}<select id="${id}">${c.opts.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select></div>`;
+  if (c.type === "color") return `<div class="ctl" data-k="${c.k}"${c.plate ? " data-plate" : ""}>${lab}<input type="color" id="${id}"><span></span></div>`;
+  if (c.type === "pair") return `<div class="ctl pair" data-k="${c.k}">${lab}<input type="color" id="${id}" aria-label="${c.label} top" data-i="0"><input type="color" aria-label="${c.label} bottom" data-i="1"></div>`;
+  if (c.type === "check") return `<div class="ctl" data-k="${c.k}">${lab}<input type="checkbox" id="${id}"><span></span></div>`;
+  return `<div class="ctl" data-k="${c.k}">${lab}<input type="range" id="${id}" min="${c.min}" max="${c.max}" step="${c.step}"><output for="${id}"></output></div>`;
+}).join("")}</section>`).join("");
+const CTL = Object.fromEntries(SECTIONS.flatMap(([, c]) => c).map((c) => [c.k, c]));
+function syncControls() {
+  for (const row of $("controls").querySelectorAll(".ctl")) {
+    const c = CTL[row.dataset.k], v = get(c.k);
+    row.hidden = c.plate && cfg().mode !== "plate";
+    if (c.type === "pair") row.querySelectorAll("input").forEach((i) => (i.value = v[i.dataset.i]));
+    else if (c.type === "check") row.querySelector("input").checked = v;
+    else {
+      const i = row.querySelector("input,select"); i.value = v;
+      const o = row.querySelector("output"); if (o) o.textContent = fmt(c, v);
+    }
+  }
+  $("frameout").textContent = `Frame ${Number(cfg().metal.frame).toFixed(2)} s`;
+}
+$("controls").addEventListener("input", (e) => {
+  const row = e.target.closest(".ctl"); if (!row) return;
+  const c = CTL[row.dataset.k], i = e.target;
+  if (c.type === "pair") { const v = [...get(c.k)]; v[i.dataset.i] = i.value; set(c.k, v); }
+  else if (c.type === "check") set(c.k, i.checked);
+  else if (c.type === "select" || c.type === "color") set(c.k, i.value);
+  else { set(c.k, Number(i.value)); row.querySelector("output").textContent = fmt(c, i.value); }
+  if (c.k === "mode") syncControls();
+});
+
+// Variations
+const cards = new Map();
+$("strip").innerHTML = K.PRESETS.map((p) => `<button class="card" data-id="${p.id}"><div class="tile"></div><span>${esc(p.name)}</span><small></small></button>`).join("");
+for (const b of $("strip").children) cards.set(b.dataset.id, { b, t: makeTile(b.querySelector(".tile"), false) });
+$("strip").addEventListener("click", (e) => {
+  const b = e.target.closest(".card"); if (!b) return;
+  select(b.dataset.id);
+});
+$("strip").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  const ids = K.PRESETS.map((p) => p.id), i = ids.indexOf(state.current) + (e.key === "ArrowRight" ? 1 : -1);
+  if (ids[i]) { select(ids[i]); cards.get(ids[i]).b.focus(); }
+});
+function select(id) {
+  state.current = id;
+  try { history.replaceState(null, "", "#" + id); } catch {}
+  for (const [k, c] of cards) c.b.setAttribute("aria-current", k === id);
+  cards.get(id).b.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $("signoff").textContent = "Sign Off…"; armed = false;
+  syncControls(); refreshStage();
+}
+let thumbRun = 0;
+async function paintThumbs() {
+  const run = ++thumbRun;
+  for (const p of K.PRESETS) paintTile(cards.get(p.id).t, state.configs[p.id], "default");
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:0;top:0;width:128px;height:128px;opacity:0;pointer-events:none;z-index:-1";
+  document.body.append(host);
+  const v = new K.MetalView(host, { ratio: 2 });
+  for (const p of K.PRESETS) {
+    if (run !== thumbRun) break;
+    const c = state.configs[p.id], card = cards.get(p.id);
+    await v.set(c);
+    card.t.metal.firstElementChild.src = (await v.snapshot(256)).toDataURL();
+  }
+  v.dispose(); host.remove();
+}
+function markSigned() {
+  for (const [k, c] of cards) c.b.querySelector("small").textContent = state.signoff?.presetId === k ? "Signed off" : "";
+  if (!state.signoff) return;
+  const when = new Date(state.signoff.at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("status").innerHTML = `Signed off: <b>${esc(state.signoff.name)}</b>, ${esc(when)}`;
+}
+
+// Saving: drafts per variation in the artifact's database, or this browser when it has none.
+const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2200); };
+let saveTimer;
+function changed() {
+  refreshStage();
+  clearTimeout(saveTimer);
+  const id = state.current, c = K.clone(cfg());
+  saveTimer = setTimeout(() => save(id, c), 900);
+}
+async function save(id, c) {
+  try {
+    if (state.db) await state.db.doc(`drafts/${id}`).set({ config: c, savedAt: Date.now() });
+    else localStorage.setItem("musa-icon-" + id, JSON.stringify(c));
+  } catch { toast("Couldn't save that change."); }
+}
+
+let armed = false;
+$("signoff").addEventListener("click", async () => {
+  if (!armed) { armed = true; $("signoff").textContent = `Sign Off on ${cfg().name}`; return; }
+  armed = false;
+  const rec = { presetId: state.current, name: cfg().name, config: K.clone(cfg()), at: Date.now() };
+  try {
+    if (!state.db) throw new Error("no db");
+    await state.db.doc(`drafts/${state.current}`).set({ config: rec.config, savedAt: rec.at });
+    await state.db.doc("signoff/current").set(rec);
+    state.signoff = rec; markSigned();
+    $("signoff").textContent = "Signed Off";
+    toast("Signed off. Claude builds Musa.icon from these settings.");
+  } catch {
+    $("signoff").textContent = "Sign Off…";
+    toast("Couldn't record the sign-off here. Copy Settings and paste them to Claude.");
+  }
+});
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(JSON.stringify({ presetId: state.current, ...K.clone(cfg()) }, null, 2)); toast("Settings copied."); }
+  catch { toast("Copying was blocked in this view."); }
+});
+
+// Start: render first, then light up storage when the platform answers.
+const fromHash = location.hash.slice(1);
+if (state.configs[fromHash]) state.current = fromHash;
+addEventListener("hashchange", () => { const h = location.hash.slice(1); if (state.configs[h] && h !== state.current) select(h); });
+for (const [k, c] of cards) c.b.setAttribute("aria-current", k === state.current);
+for (const p of K.PRESETS) { try { const s = localStorage.getItem("musa-icon-" + p.id); if (s) state.configs[p.id] = JSON.parse(s); } catch {} }
+syncControls();
+await refreshStage();
+paintThumbs();
+
+const use = (n) => (window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null));
+use("db").then(async (db) => {
+  if (!db) return;
+  state.db = db;
+  try {
+    const snap = await db.collection("drafts").get();
+    const docs = snap.docs || snap;
+    for (const d of docs) {
+      const data = typeof d.data === "function" ? d.data() : d.data;
+      const id = d.id;
+      if (state.configs[id] && data?.config?.metal) state.configs[id] = { ...K.clone(K.PRESETS.find((p) => p.id === id)), ...data.config };
+    }
+    const so = await db.doc("signoff/current").get();
+    const sd = so && (typeof so.data === "function" ? so.data() : so.data);
+    if (sd?.config) { state.signoff = sd; markSigned(); if (state.configs[sd.presetId] && !state.configs[fromHash]) state.current = sd.presetId; }
+    for (const [k, c] of cards) c.b.setAttribute("aria-current", k === state.current);
+    syncControls(); refreshStage(); paintThumbs();
+  } catch { toast("Saved tweaks couldn't be loaded."); }
+});
+use("downloads").then((dl) => {
+  if (!dl) return;
+  const b = $("download"); b.hidden = false;
+  b.addEventListener("click", async () => {
+    const c = await K.renderFlat(cfg(), state.ap === "dark");
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    try { await dl.save({ filename: `musa-icon-${state.current}-${state.ap === "dark" ? "dark" : "light"}.png`, data: blob }); }
+    catch (e) { if (e?.code !== "declined") toast("The download didn't go through."); }
+  });
+});
+}
+</script>
+</body>
+</html>
