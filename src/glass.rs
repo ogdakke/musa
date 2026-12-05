@@ -30,18 +30,19 @@ fn layer(kind: u32, data: [f32; 4], shape: Shape, t: f32) -> Option<FxLayer> {
         return None;
     }
     let lens = LensParams {
-        // A thick capsule: the rim squeezes the page, the middle is frosted.
-        bevel: 12.0,
+        // Clear glass: the rim squeezes the page, the middle is only lightly frosted, and the
+        // edge light is kept low so the capsule doesn't glow.
+        bevel: 10.0,
         depth: 14.0,
         dispersion: 0.08,
         magnification: 1.0,
-        frost: 0.55,
-        frost_sigma: 22.0,
+        frost: 0.25,
+        frost_sigma: 18.0,
         shadow: 0.4,
-        rim: 0.9,
+        rim: 0.1,
         tint: Rgb([data[0], data[1], data[2]]),
-        tint_amount: 0.1,
-        veil: 0.3,
+        tint_amount: 0.0,
+        veil: 0.2,
         ..LensParams::default()
     };
     Some(Fx::lens(lens).on(shape).at(t))
