@@ -1,42 +1,42 @@
 {
-  "presetId": "crimson-bars",
-  "provisional": true,
-  "id": "crimson-bars",
-  "name": "Crimson Bars",
-  "mode": "glyph",
-  "glyph": "bars",
-  "size": 0.98,
-  "y": 0,
-  "tile": {
-    "light": [
-      "#f2405c",
-      "#b30a28"
-    ],
-    "dark": [
-      "#4a0812",
-      "#160205"
-    ]
+  "presetId": "wave",
+  "signedOffAt": "2026-12-05T22:11:14.605Z",
+  "glass": {
+    "glyph": true,
+    "shadow": "neutral",
+    "specular": true,
+    "translucency": 0
   },
+  "glyph": "wave",
+  "id": "wave",
   "ink": {
-    "light": "#ffffff",
-    "dark": "#ffffff"
+    "dark": "#ffffff",
+    "light": "#ffffff"
   },
   "metal": {
-    "frame": 4,
-    "repetition": 2.4,
-    "softness": 0.1,
-    "distortion": 0.07,
-    "contour": 0.4,
-    "angle": 80,
-    "shiftRed": 0.3,
+    "angle": 26,
+    "contour": 0.66,
+    "distortion": 0.48,
+    "frame": 16.45,
+    "repetition": 3.6,
     "shiftBlue": 0.3,
+    "shiftRed": 0.3,
+    "softness": 0.79,
     "tint": "#ffffff",
     "tintAmount": 0
   },
-  "glass": {
-    "glyph": true,
-    "specular": true,
-    "shadow": "neutral",
-    "translucency": 0
-  }
+  "mode": "glyph",
+  "name": "Liquid Wave",
+  "size": 1,
+  "tile": {
+    "dark": [
+      "#141417",
+      "#000000"
+    ],
+    "light": [
+      "#1f1f24",
+      "#050507"
+    ]
+  },
+  "y": 0
 }
