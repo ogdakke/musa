@@ -48,7 +48,7 @@ impl Size {
     fn blur(self) -> Option<f32> {
         match self {
             Self::HeroSoft => Some(0.006),
-            Self::HeroBlur => Some(0.022),
+            Self::HeroBlur => Some(0.045),
             _ => None,
         }
     }
@@ -232,7 +232,13 @@ impl Art {
             // A blurred copy comes from the hero file, downloaded first if it isn't there.
             Some(sigma) => (
                 artwork_url(url, Size::Hero.px()),
-                file(size.px()).with_extension("blur.png"),
+                // The sigma is in the name, so changing it makes new files.
+                self.dir.join(format!(
+                    "{:016x}-{}-blur{:.0}.png",
+                    key.0,
+                    size.px(),
+                    sigma * 1000.0
+                )),
                 Some((file(Size::Hero.px()), sigma)),
             ),
             None => (artwork_url(url, size.px()), file(size.px()), None),

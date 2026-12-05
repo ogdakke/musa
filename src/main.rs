@@ -171,6 +171,66 @@ fn search_test(term: &str) {
     std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
+/// Plays a song from the catalogue, then one from the library, a few seconds each, and prints
+/// what the player reports. Moving from one kind to the other is where playback has failed.
+fn mix_test(term: &str) {
+    let lib = store::Store::open(&sync::cache_path())
+        .and_then(|store| sync::load_library(&store))
+        .unwrap_or_default();
+    let found = api::Client::new().catalog_songs(term).unwrap_or_default();
+    if found.len() < 2 || lib.songs.is_empty() {
+        return println!("FAILED: needs two search results and a library song");
+    }
+    use std::sync::{Arc, Mutex};
+    let path = std::env::temp_dir().join(format!("musa-mix-test-{}.json", std::process::id()));
+    let player = Arc::new(Mutex::new(musa::player::Player::restored(
+        musa::player::Saved::default(),
+        path.clone(),
+    )));
+    let shared = player.clone();
+    musickit::player_start(move |event| {
+        if event.error.is_some() {
+            println!("event: gen {} error {:?}", event.generation, event.error);
+        }
+        shared.lock().unwrap().on_event(&event);
+    });
+    let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let report = |step: &str| {
+        let player = player.lock().unwrap();
+        println!(
+            "{step}: {:?} \"{}\" at {:.0}s error {:?}",
+            player.status,
+            player.current().map_or("", |song| song.name.as_str()),
+            player.position(),
+            player.error
+        );
+    };
+    let mine = lib.songs[..6.min(lib.songs.len())].to_vec();
+    player.lock().unwrap().play_list(found.clone(), 0, "Search");
+    wait(4000);
+    report("search result");
+    player.lock().unwrap().play_list(mine.clone(), 0, "Songs");
+    wait(4000);
+    report("library list after search");
+    player.lock().unwrap().play_list(mine.clone(), 2, "Songs");
+    wait(4000);
+    report("another library song");
+    player.lock().unwrap().play_list(found.clone(), 1, "Search");
+    wait(4000);
+    report("search again");
+    // Two starts on each other's heels, as a quick second click makes.
+    for gap in [0, 40, 150, 400] {
+        player.lock().unwrap().play_list(found.clone(), 0, "Search");
+        wait(gap);
+        player.lock().unwrap().play_list(mine.clone(), 1, "Songs");
+        wait(3500);
+        report(&format!("two starts {gap} ms apart"));
+    }
+    musickit::player_stop();
+    wait(300);
+    let _ = std::fs::remove_file(path);
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -230,6 +290,10 @@ fn main() {
             })
         }
         ["--play-test"] => cli(play_test),
+        ["--mix-test", term] => {
+            let term = term.to_owned();
+            cli(move || mix_test(&term))
+        }
         ["--search", term] => {
             let term = term.to_owned();
             cli(move || search_test(&term))

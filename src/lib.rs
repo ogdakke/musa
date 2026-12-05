@@ -144,6 +144,8 @@ pub struct State {
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
+    /// A page swipe just ended: the coasting that follows belongs to it.
+    swipe_coasts: bool,
     /// Set by a shelf under the pointer: this scroll is the shelf's, not a page swipe.
     pub swipe_block: bool,
     /// Whether the shelf under the pointer keeps the swipe in progress. Decided once per
@@ -222,6 +224,7 @@ impl State {
             back: Vec::new(),
             forward: Vec::new(),
             swipe: (0.0, 0.0, false),
+            swipe_coasts: false,
             swipe_block: false,
             shelf_keeps: None,
             nav: Nav::RecentlyAdded,
@@ -315,17 +318,27 @@ impl State {
 
     pub fn swipe(&mut self, e: &rune::WheelEvent) -> bool {
         use rune::GesturePhase;
+        let blocked = std::mem::take(&mut self.swipe_block);
+        // The coasting after a page swipe is the swipe's too. Left alone it would scroll
+        // whatever lies under the pointer on the page just opened.
+        if e.momentum {
+            return self.swipe_coasts;
+        }
         if e.phase == GesturePhase::Began {
             self.swipe = (0.0, 0.0, false);
+            self.swipe_coasts = false;
         }
-        if std::mem::take(&mut self.swipe_block) || e.momentum || !e.precise {
+        if blocked || !e.precise {
             return false;
         }
         self.swipe.0 += e.dx;
         self.swipe.1 += e.dy.abs();
         // Once it is a page swipe it stays one, however the fingers wander.
         if !self.swipe.2 {
-            let sideways = self.swipe.0.abs() >= 2.0 * self.swipe.1 && self.swipe.0.abs() > 4.0;
+            // Rune gives a whole gesture to whoever takes its first movement, so the swipe
+            // has to be claimed there: as soon as it moves more sideways than up or down.
+            // Waiting for more travel hands the gesture to the page's scrolling for good.
+            let sideways = self.swipe.0.abs() > self.swipe.1;
             // Fingers moving right pull the previous page in.
             let somewhere = if self.swipe.0 > 0.0 {
                 !self.back.is_empty()
@@ -340,6 +353,7 @@ impl State {
         if e.phase == GesturePhase::Ended {
             let travel = self.swipe.0;
             self.swipe = (0.0, 0.0, false);
+            self.swipe_coasts = true;
             if travel >= SWIPE_COMMIT {
                 self.go_back();
             } else if travel <= -SWIPE_COMMIT {
@@ -1351,6 +1365,8 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     // The compositor draws the player's glass. Everything else is Rune's own pass.
     let app = App::new(spec)
         .chrome(chrome)
+        // Every scroll view stretches past its ends and springs back, on Apple's curve.
+        .trackpad_momentum(true)
         .compositor(glass::Glass::default());
     let handle = app.handle();
     app.init(move || State::new(boot(), art_dir, handle))

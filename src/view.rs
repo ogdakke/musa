@@ -1632,12 +1632,14 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
     let picture_h = hero_h + 200.0;
     let blur = Live::new(0.0_f32);
     let sink = Live::new(0.0_f32);
+    // Pulled down past the top, the picture grows to fill what the page uncovers.
+    let zoom = Live::new(1.0_f32);
     let mut picture = el()
         .key("artist-hero")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(picture_h)
-        .clip_rounded(0.0)
-        .fill(t.bg_window);
+        .fill(t.bg_window)
+        .live_scale(&zoom);
     let still = STILL.load(Ordering::Relaxed);
     let whole = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let layer = |size: Size| {
@@ -1686,11 +1688,20 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
                 .live_opacity(&sink),
         );
     let backdrop = Backdrop {
-        el: picture,
+        // Clipped to the content area: the stretched picture never covers the sidebar.
+        el: el()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .clip_rounded(0.0)
+            .child(picture),
         scrolled: Box::new(move |y: f32| {
-            let k = (y / (hero_h * 0.8)).clamp(0.0, 1.0);
+            // It grows from its middle, so twice the pull keeps its bottom on the page.
+            zoom.set(1.0 + 2.0 * (-y).max(0.0) / picture_h);
+            // The blur is whole a third of the way up the picture.
+            let k = (y / (hero_h * 0.35)).clamp(0.0, 1.0);
             blur.set(k);
-            sink.set((k * 1.15 - 0.15).clamp(0.0, 1.0));
+            // It sinks into the window more slowly than it blurs.
+            let down = (y / (hero_h * 0.8)).clamp(0.0, 1.0);
+            sink.set((down * 1.15 - 0.15).clamp(0.0, 1.0));
         }),
     };
     // The name and Play scroll with the page, over the picture.

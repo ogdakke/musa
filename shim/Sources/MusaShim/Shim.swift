@@ -166,16 +166,37 @@ private final class Player {
             guard let first = entries.first else { return }
             player.queue = ApplicationMusicPlayer.Queue(entries, startingAt: first)
             watch()
-            if request.play {
-                try await player.play()
-            } else {
-                try await player.prepareToPlay()
-            }
+            try await begin(request)
+            // A newer request took over while this one was starting.
+            guard generation == request.generation else { return }
             if request.at > 0 { player.playbackTime = request.at }
         } catch {
             failure = String(describing: error)
         }
         report()
+    }
+
+    /// Starts the queue just set. MusicKit often refuses the first try after a fresh queue,
+    /// most of all the first one after launch, and takes the next. So a failure is only
+    /// reported once three tries have failed.
+    private func begin(_ request: Request) async throws {
+        var last: Error?
+        for wait in [0, 300, 900] as [UInt64] {
+            if wait > 0 { try? await Task.sleep(nanoseconds: wait * 1_000_000) }
+            guard generation == request.generation else { return }
+            do {
+                if request.play {
+                    try await player.play()
+                } else {
+                    try await player.prepareToPlay()
+                }
+                return
+            } catch {
+                last = error
+                NSLog("Musa: the player refused to start, try again: %@", String(describing: error))
+            }
+        }
+        if let last { throw last }
     }
 
     /// Replaces everything after the current song.
