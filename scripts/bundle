@@ -34,6 +34,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- Rune makes the first window in applicationWillFinishLaunching: instead of after
+       finishLaunching, which puts it on screen 65 to 90 ms sooner. -->
+  <key>LSEnvironment</key><dict><key>RUNE_WINDOW_BEFORE_LAUNCH</key><string>1</string></dict>
   <key>NSAppleMusicUsageDescription</key><string>Musa plays your Apple Music library and catalog.</string>
 </dict>
 </plist>

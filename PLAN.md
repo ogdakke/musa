@@ -38,6 +38,15 @@ over. Measured on 2026-12-05, release build, CPU time per frame without the GPU:
 | Scroll songs, median and 99th percentile frame | 0.3 ms, 1.9 ms |
 | Scroll albums, median and 99th percentile frame | 0.2 ms, 1.3 ms |
 
+The whole launch, measured on 2026-12-05 from `open` to the first frame on the display, release
+bundle, M1 Pro: about 400 ms. The process starts about 90 ms after `open` (Launch Services),
+reaches `main` about 35 ms later, and Rune builds its event loop about 90 ms after that. The
+Info.plist sets `RUNE_WINDOW_BEFORE_LAUNCH`, so the window is made before AppKit's
+`finishLaunching` handshake, which saves 65 to 90 ms. AppKit's zoom-in on a new window stays: it
+is how every Mac window opens. `MUSA_LAUNCH_TRACE=<file>` writes Rune's and Musa's launch marks,
+in ms from the process start: `open -a Musa --env MUSA_LAUNCH_TRACE=/tmp/launch.txt`. The first
+launch after a new build also waits about 700 ms on macOS checking the signature.
+
 The launch number leaves out window and GPU start-up, about 230 ms in a debug build. Artwork
 load time has no benchmark yet.
 
