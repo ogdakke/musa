@@ -1,0 +1,3 @@
+# MusicKit's ApplicationMusicPlayer needs macOS 14; keep in step with shim/Package.swift.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

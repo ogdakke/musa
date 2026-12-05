@@ -1,0 +1,42 @@
+#!/bin/sh
+# Builds target/Cadence.app, a signed development bundle. MusicKit only issues tokens to a bundle
+# whose ID is registered as an App ID with the MusicKit app service, signed by that team.
+#
+#   CADENCE_BUNDLE_ID   the registered bundle ID (or put it in ./bundle-id)
+#   CADENCE_SIGN        codesign identity (default: the first "Apple Development" identity)
+#   PROFILE             cargo profile directory to bundle: debug (default) or release
+set -eu
+cd "$(dirname "$0")/.."
+
+id="${CADENCE_BUNDLE_ID:-$(cat bundle-id 2>/dev/null || true)}"
+[ -n "$id" ] || { echo "set CADENCE_BUNDLE_ID or write the bundle ID to ./bundle-id" >&2; exit 1; }
+sign="${CADENCE_SIGN:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')}"
+[ -n "$sign" ] || { echo "no Apple Development signing identity found; set CADENCE_SIGN" >&2; exit 1; }
+profile="${PROFILE:-debug}"
+
+if [ "$profile" = release ]; then cargo build --release; else cargo build; fi
+
+app=target/Cadence.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "target/$profile/cadence" "$app/Contents/MacOS/cadence"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Cadence</string>
+  <key>CFBundleDisplayName</key><string>Cadence</string>
+  <key>CFBundleIdentifier</key><string>$id</string>
+  <key>CFBundleExecutable</key><string>cadence</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleMusicUsageDescription</key><string>Cadence plays your Apple Music library and catalog.</string>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "$sign" "$app"
+echo "$app"
