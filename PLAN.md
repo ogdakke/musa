@@ -116,6 +116,14 @@ Where the app differs because the user asked:
 - Home shows Apple Music's recommendations. Shelves scroll sideways.
 - Back and Forward: the arrows, a two-finger sideways swipe, Cmd-[ and Cmd-].
 - The menu of the playing song has "Show in", which opens the list it plays from.
+- An account button sits at the foot of the sidebar, under a hairline, and opens a native
+  menu: whether Musa is connected to Apple Music, Sync Library, and Settings… (⌘,, also in
+  the app menu). Apple's API gives no name or picture for the account, so it reads "Apple
+  Music" with a person glyph. Music has no such button.
+- Settings is its own window sharing the app's state (`src/settings.rs`): the account, the
+  library's size, when it last synced with Sync Now, and Appearance (System, Light, Dark,
+  kept in `prefs.json`). The design system has no settings screen; it is built from its
+  tokens and Button, with a Mac pop-up button that opens a native menu.
 
 Where Apple's API changes what the app can do:
 

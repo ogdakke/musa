@@ -11,6 +11,43 @@ use crate::{Nav, State, Target};
 /// Ahead of a playlist's ID in the Add to Playlist submenu.
 const TO: &str = "to:";
 
+/// The account menu, from the button at the foot of the sidebar: where Musa stands with Apple
+/// Music, then syncing, then Settings.
+pub fn open_account(s: &State, tx: &mut Tx) {
+    let connected = s.account == crate::Account::Connected;
+    let status = if connected {
+        "Connected to Apple Music"
+    } else {
+        "Not Connected to Apple Music"
+    };
+    let mut menu = PopupMenu::new().item(PopupItem::new("status", status).enabled(false));
+    if !connected {
+        menu = menu.item(PopupItem::new("connect", "Connect Apple Music").symbol("link"));
+    }
+    let menu = menu
+        .separator()
+        .item(
+            PopupItem::new("sync", "Sync Library")
+                .symbol("arrow.clockwise")
+                .enabled(connected && !s.syncing),
+        )
+        .separator()
+        .item(
+            PopupItem::new("settings", "Settings…")
+                .symbol("gearshape")
+                .key_equivalent("cmd+comma".parse().expect("a shortcut")),
+        );
+    tx.popup_menu(menu, "account-button", |s: &mut State, picked, tx| {
+        tx.instant();
+        match picked {
+            Some("connect") => s.connect(),
+            Some("sync") => s.sync_now(),
+            Some("settings") => s.open_settings(tx),
+            _ => {}
+        }
+    });
+}
+
 /// The sort menu of the album grid.
 fn open_album_sort(s: &State, tx: &mut Tx) {
     use crate::prefs::AlbumSort;

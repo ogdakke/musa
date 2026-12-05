@@ -491,7 +491,7 @@ fn sort_button(t: &Theme) -> El {
 }
 
 /// "1,234 songs".
-fn count(n: usize, noun: &str) -> String {
+pub(crate) fn count(n: usize, noun: &str) -> String {
     let digits = n.to_string();
     let mut grouped = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -749,6 +749,41 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         .child(el().h(space::S2))
         // The padding is inside the scrolling list, so its scroll bar sits at the edge.
         .child(rows.px(space::S2).scroll_bar(look.k))
+        // The list scrolls under the hairline; the account stays put.
+        .child(el().w_full().h(1.0).mb(space::S2).fill(t.separator))
+        .child(row().w_full().px(space::S2).child(account_button(t)))
+}
+
+/// The account, at the foot of the sidebar. It opens the account menu, which leads to
+/// Settings. The user asked for it; the Sidebar spec keeps actions in menus, and this is one.
+fn account_button(t: &Theme) -> El {
+    row()
+        .key("account-button")
+        .role("button")
+        .label("Account")
+        .help("Account and Settings")
+        .w_full()
+        .h(size::SIDEBAR_ROW)
+        .px(space::S2)
+        .gap(space::S2)
+        .radius(radius::SM)
+        .center_y()
+        .hover(t.fill_hover)
+        .press(t.fill_press)
+        .press_on_down()
+        .on_press_tx(|s: &mut State, tx| {
+            tx.instant();
+            menus::open_account(s, tx);
+        })
+        .child(icon(&icons::PERSON, size::ICON).color(t.accent))
+        .child(
+            text("Apple Music")
+                .font(type_::BODY)
+                .color(t.text_primary)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(icon(&icons::CHOOSE, size::ICON).color(t.text_tertiary))
 }
 
 // ---------------------------------------------------------------- songs
@@ -2331,7 +2366,13 @@ fn icon_button(
 
 /// Button: a labelled action, `size-control` tall. Primary is `accent-fill` with `on-accent`
 /// text, secondary is `fill-control` with `accent` text. Hover and press lay their fills over it.
-fn button(t: &Theme, key: &str, label: &str, glyph: Option<&'static Icon>, primary: bool) -> El {
+pub(crate) fn button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    glyph: Option<&'static Icon>,
+    primary: bool,
+) -> El {
     let (fill, ink) = if primary {
         (t.accent_fill, t.on_accent)
     } else {

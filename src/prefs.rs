@@ -42,6 +42,35 @@ pub enum Pin {
     Album(String),
 }
 
+/// Light or dark. Musa follows the system unless the user picks one in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    pub fn scheme(self) -> rune::ColorScheme {
+        match self {
+            Appearance::System => rune::ColorScheme::System,
+            Appearance::Light => rune::ColorScheme::Light,
+            Appearance::Dark => rune::ColorScheme::Dark,
+        }
+    }
+}
+
 /// A screen's top-left and size, in the desktop's physical pixels.
 pub type Screen = ((i32, i32), (u32, u32));
 
@@ -109,6 +138,10 @@ pub struct Prefs {
     pub queue_open: bool,
     /// Where the window was. Kept up to date as it moves, written on quit.
     pub window: Option<Frame>,
+    /// Light, dark, or the system's. Chosen in Settings.
+    pub appearance: Appearance,
+    /// When the library last synced with Apple Music, in seconds since 1970.
+    pub synced_at: Option<u64>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }

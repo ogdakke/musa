@@ -243,6 +243,13 @@ pub mod icons {
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
     outline!(PLUS, "M8 3v10M3 8h10");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");
+    // Someone, in a circle: the account.
+    outline!(
+        PERSON,
+        "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 8.4a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM3.9 12.6c.8-1.6 2.3-2.5 4.1-2.5s3.3.9 4.1 2.5"
+    );
+    // Up over down: a button that opens a list of choices, as a Mac pop-up button.
+    outline!(CHOOSE, "M5.5 6.2 8 3.7l2.5 2.5M5.5 9.8 8 12.3l2.5-2.5");
     outline!(
         PLAYLIST,
         "M2 4h9M2 7.5h9M2 11h5M13.5 5v6.2M13.5 11.2a1.6 1.3 0 1 1-3.2 0 1.6 1.3 0 0 1 3.2 0z"
