@@ -2,18 +2,20 @@
 //! function bodies in this file patch live.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Anim, Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, col, el, icon, row, text,
-    text_input,
+    Align, Anim, Color, Cx, Drag, El, GrowthSpec, Icon, Key, Phase, ScrollSpec, SurfaceFit, col,
+    el, icon, row, text, text_input,
 };
-use rune_kit::{Kit, MenuItem, ScrollBar, Slider, SortableItem, SortableList, context_menu};
+use rune_kit::{Kit, ScrollBar, SortableItem, SortableList};
 
 use crate::art::Size;
+use crate::menus;
 use crate::model::Song;
 use crate::musickit::AuthStatus;
 use crate::musickit::PlayerStatus;
-use crate::prefs::{AlbumSort, SortKey};
+use crate::prefs::{AlbumSort, Pin, SortKey};
 use crate::queue::{Repeat, Section};
 use crate::theme::{Theme, icons, radius, size, space, type_};
 use crate::{Account, Nav, QueueHead, QueueRow, State, Target};
@@ -22,19 +24,13 @@ use crate::{Account, Nav, QueueHead, QueueRow, State, Target};
 const TILE_TEXT_H: f32 = space::S1H + 16.0 + 1.0 + 15.0;
 const HEAD_H: f32 = 24.0;
 
-/// rune-kit's kit in Musa's colours, for scroll bars, menus and the scrubber. Built once per
-/// appearance.
+/// Reduce Motion is on: the now-playing bars hold still and covers appear without a fade.
+static STILL: AtomicBool = AtomicBool::new(false);
+
+/// rune-kit's kit in Musa's colours, for scroll bars and the queue's drag to reorder. Built
+/// once per appearance.
 fn kit(dark: bool) -> &'static Kit {
-    kit_for(dark, false)
-}
-
-/// The kit for sliders: the same, with a neutral fill.
-fn slider_kit(dark: bool) -> &'static Kit {
-    kit_for(dark, true)
-}
-
-fn kit_for(dark: bool, neutral: bool) -> &'static Kit {
-    fn build(dark: bool, neutral: bool) -> &'static Kit {
+    fn build(dark: bool) -> &'static Kit {
         let t = Theme::get(dark);
         let mut kit = Kit::neutral(dark);
         let c = &mut kit.c;
@@ -55,16 +51,12 @@ fn kit_for(dark: bool, neutral: bool) -> &'static Kit {
         c.surface_raised_base = t.bg_raised;
         c.surface_raised_hover = t.fill_hover;
         c.surface_float = t.bg_raised;
-        if neutral {
-            // Sliders and progress are neutral. Red in a slider reads as an error.
-            kit.c.bg_accent = t.text_secondary;
-        }
         Box::leak(Box::new(kit))
     }
     thread_local! {
-        static KITS: [&'static Kit; 4] = [build(false, false), build(true, false), build(false, true), build(true, true)];
+        static KITS: [&'static Kit; 2] = [build(false), build(true)];
     }
-    KITS.with(|kits| kits[usize::from(dark) + 2 * usize::from(neutral)])
+    KITS.with(|kits| kits[usize::from(dark)])
 }
 
 /// What a view needs to draw: the theme and the scroll bar kit for the current appearance.
@@ -90,6 +82,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .window_drag()
             .child(message.build(t));
     }
+    STILL.store(cx.system_reduced_motion(), Ordering::Relaxed);
     let queue_w = if s.queue_open { QUEUE_W + 1.0 } else { 0.0 };
     let content_w = cx.window_size().0 - size::SIDEBAR - 1.0 - queue_w;
     let content = if s.query().is_some() {
@@ -97,7 +90,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         match &s.nav {
             Nav::Songs | Nav::Album(_) | Nav::Playlist(_) => track_page(s, look),
-            Nav::Artists => artists(s, look),
+            Nav::Artists => artist_grid(s, look, content_w),
+            Nav::Playlists => playlist_grid(s, look, content_w),
             Nav::RecentlyAdded | Nav::Albums | Nav::Artist(_) => album_grid(s, look, content_w),
         }
     };
@@ -120,14 +114,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(panes)
         .child(el().w_full().h(1.0).fill(t.separator))
         .child(transport(s, look));
-    let mut layer = Vec::new();
-    // One menu at a time, and one wrapper: two would each shrink the body to fit.
-    let body = if s.sort_menu.is_some() {
-        sort_menu(s, look, body, &mut layer)
-    } else {
-        menu(s, look, body, &mut layer)
-    };
-    rune_kit::root(body, layer)
+    // Menus are native. The layer is for the kit's own overlays.
+    rune_kit::root(body, Vec::new())
 }
 
 pub(crate) fn page_title(s: &State) -> String {
@@ -139,6 +127,7 @@ pub(crate) fn page_title(s: &State) -> String {
         Nav::Artists => "Artists".to_owned(),
         Nav::Albums => "Albums".to_owned(),
         Nav::Songs => "Songs".to_owned(),
+        Nav::Playlists => "Playlists".to_owned(),
         Nav::Artist(name) => name.clone(),
         Nav::Album(_) | Nav::Playlist(_) => String::new(),
     }
@@ -172,7 +161,7 @@ fn artwork(s: &State, t: &Theme, url: &str, size: Size, side: f32, radius: f32) 
     match s.art.get(url, size) {
         Some(image) => {
             let opacity = s.art.opacity(url, size);
-            if opacity >= 1.0 {
+            if opacity >= 1.0 || STILL.load(Ordering::Relaxed) {
                 return frame.pixels_fit(image.pixels(), SurfaceFit::Fill);
             }
             // Just downloaded: fade in over the placeholder.
@@ -189,6 +178,41 @@ fn artwork(s: &State, t: &Theme, url: &str, size: Size, side: f32, radius: f32) 
 
 // ---------------------------------------------------------------- sidebar
 
+/// SearchField: `size-control` tall on `fill-control`, a magnifier, the text, and a clear button
+/// once there is text. Focus draws the ring on the field's own edge.
+fn field(t: &Theme, key: &str, input: El, has_text: bool, clear: fn(&mut State)) -> El {
+    let mut field = row()
+        .key(format!("{key}-field"))
+        .h(size::CONTROL)
+        .px(space::S2)
+        .gap(space::S1H)
+        .radius(radius::MD)
+        .fill(t.fill_control)
+        .focus_within_ring(2.0, 0.0, t.focus_ring)
+        .center_y()
+        .child(icon(&icons::SEARCH, size::ICON).color(t.text_secondary))
+        .child(input);
+    if has_text {
+        field = field.child(
+            row()
+                .key(format!("{key}-clear"))
+                .role("button")
+                .label("Clear")
+                .size(16.0, 16.0)
+                .radius(8.0)
+                .center()
+                .fill(t.text_tertiary)
+                .press_on_down()
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.instant();
+                    clear(s);
+                })
+                .child(icon(&icons::CLOSE, 10.0).color(t.bg_window)),
+        );
+    }
+    field
+}
+
 fn search_field(s: &State, t: &Theme) -> El {
     let input = text_input(&s.search, type_::BODY)
         .key("search")
@@ -203,20 +227,14 @@ fn search_field(s: &State, t: &Theme) -> El {
             tx.instant();
             s.search_changed();
         });
-    row()
-        .key("search-field")
-        .w_full()
-        .h(size::CONTROL)
-        .px(space::S2)
-        .gap(space::S1H)
-        .radius(radius::MD)
-        .fill(t.fill_control)
-        .center_y()
-        .child(icon(&icons::SEARCH, size::ICON).color(t.text_secondary))
-        .child(input)
+    field(t, "search", input, !s.search.text.is_empty(), |s| {
+        s.search = rune::TextEdit::new("");
+        s.search_changed();
+    })
+    .w_full()
 }
 
-/// The field that narrows the list on screen.
+/// The field that narrows the list on screen. The same component as search.
 fn filter_field(s: &State, t: &Theme) -> El {
     let input = text_input(&s.filter, type_::BODY)
         .key("filter")
@@ -232,18 +250,15 @@ fn filter_field(s: &State, t: &Theme) -> El {
             s.list_active = false;
             s.refresh();
         });
-    row()
-        .key("filter-field")
-        .w(180.0)
-        .h(size::CONTROL)
-        .px(space::S2)
-        .radius(radius::MD)
-        .fill(t.fill_control)
-        .center_y()
-        .child(input)
+    field(t, "filter", input, !s.filter.text.is_empty(), |s| {
+        s.filter = rune::TextEdit::new("");
+        s.refresh();
+    })
+    .w(180.0)
 }
 
-/// The line above a list: what it holds on the left, the filter on the right.
+/// The line above a list: what it holds on the left, the sort button and the filter on the
+/// right.
 fn tools(s: &State, t: &Theme, left: El) -> El {
     let sortable =
         s.query().is_some() || matches!(s.nav, Nav::Songs | Nav::Album(_) | Nav::Playlist(_));
@@ -264,59 +279,14 @@ fn tools(s: &State, t: &Theme, left: El) -> El {
     line.child(filter_field(s, t))
 }
 
-/// The button beside the filter that opens the sort menu.
+/// The button beside the filter. It opens the sort menu under itself.
 fn sort_button(t: &Theme) -> El {
-    icon_button(
-        t,
-        "sort-button",
-        "Sort and Play",
-        &icons::SORT,
-        t.text_secondary,
-    )
-    .on_press_tx(|s: &mut State, tx| {
-        tx.instant();
-        s.sort_menu = tx.press_point().map(|at| rune::PointerPress {
-            x: at.window_x,
-            y: at.window_y,
-        });
-    })
-}
-
-/// The menu behind the sort button: every way to order the track list, then Play and Shuffle.
-fn sort_menu(s: &State, look: Look, body: El, layer: &mut Vec<El>) -> El {
-    let sort = s.sort();
-    let act = |title: &str, action: fn(&mut State)| {
-        MenuItem::new(title.to_owned()).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+    icon_button(t, "sort-button", "Sort", &icons::SORT, Btn::Normal, false).on_press_tx(
+        |s: &mut State, tx| {
             tx.instant();
-            s.sort_menu = None;
-            action(s);
-        })
-    };
-    let by = |title: &str, key: SortKey, action: fn(&mut State)| {
-        act(title, action).checked(sort.is_some_and(|sort| sort.key == key))
-    };
-    let mut menu = context_menu("song-menu", body, s.sort_menu)
-        .label("Sort By")
-        .item(by("Date Added", SortKey::Added, |s| {
-            s.set_sort(SortKey::Added)
-        }))
-        .item(by("Title", SortKey::Title, |s| s.set_sort(SortKey::Title)))
-        .item(by("Artist", SortKey::Artist, |s| {
-            s.set_sort(SortKey::Artist)
-        }))
-        .item(by("Album", SortKey::Album, |s| s.set_sort(SortKey::Album)))
-        .item(by("Time", SortKey::Time, |s| s.set_sort(SortKey::Time)));
-    if sort.is_some() {
-        menu = menu.separator().item(
-            act("Reverse Order", State::reverse_sort)
-                .checked(sort.is_some_and(|sort| sort.descending)),
-        );
-    }
-    menu.separator()
-        .item(act("Play", |s| s.play_all(false)))
-        .item(act("Shuffle", |s| s.play_all(true)))
-        .on_close(|s: &mut State| s.sort_menu = None)
-        .build(look.k, layer)
+            menus::open_sort(s, tx);
+        },
+    )
 }
 
 /// "1,234 songs".
@@ -362,6 +332,8 @@ fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: 
         .on_press_tx(move |s: &mut State, tx| {
             tx.instant();
             s.go(nav.clone());
+            // The arrow keys now move through the sidebar.
+            s.side_active = true;
         })
         .child(lead)
         .child(
@@ -372,15 +344,28 @@ fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: 
         )
 }
 
+/// What leads a sidebar row for an album or a playlist: its cover at 18px, or a glyph.
+fn side_lead(s: &State, t: &Theme, art: &str, glyph: &'static Icon) -> El {
+    if art.is_empty() {
+        icon(glyph, size::ICON).color(t.accent)
+    } else {
+        // 18px in a 16px slot, as the icons are.
+        artwork(s, t, art, Size::Thumb, 18.0, radius::XS).mx(-1.0)
+    }
+}
+
+/// A right-click on a sidebar row opens the menu for what it shows.
+fn with_menu(row: El, target: Target) -> El {
+    row.on_secondary_press(move |s: &mut State, at, tx| {
+        tx.instant();
+        menus::open(s, target.clone(), at, tx);
+    })
+}
+
+/// Sidebar: the search field, then Pins, Library and Playlists. The only navigation.
 fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
     let t = look.t;
     let browsing = s.query().is_none();
-    let library: [(&str, &'static Icon, Nav); 4] = [
-        ("Recently Added", &icons::CLOCK, Nav::RecentlyAdded),
-        ("Artists", &icons::MIC, Nav::Artists),
-        ("Albums", &icons::ALBUM, Nav::Albums),
-        ("Songs", &icons::NOTE, Nav::Songs),
-    ];
     let mut rows = col()
         .key("sidebar-rows")
         .w_full()
@@ -390,6 +375,48 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
+    // Pins first, as in Music. A pin whose album or playlist is gone is skipped.
+    let mut pinned = false;
+    for pin in &s.prefs.pins {
+        let (key, name, art, nav, target) = match pin {
+            Pin::Playlist(id) => match s.lib.playlist(id) {
+                Some(list) => (
+                    format!("pin-{id}"),
+                    &list.name,
+                    &list.artwork,
+                    Nav::Playlist(id.clone()),
+                    Target::Playlist(id.clone()),
+                ),
+                None => continue,
+            },
+            Pin::Album(id) => match s.lib.album(id) {
+                Some(album) => (
+                    format!("pin-{id}"),
+                    &album.name,
+                    &album.artwork,
+                    Nav::Album(id.clone()),
+                    Target::Album(id.clone()),
+                ),
+                None => continue,
+            },
+        };
+        if !pinned {
+            rows = rows.child(side_head(t, "Pins"));
+            pinned = true;
+        }
+        let selected = browsing && s.nav == nav;
+        let lead = side_lead(s, t, art, &icons::PLAYLIST);
+        rows = rows.child(with_menu(
+            side_row(t, key, lead, name, selected, nav),
+            target,
+        ));
+    }
+    let library: [(&str, &'static Icon, Nav); 4] = [
+        ("Recently Added", &icons::CLOCK, Nav::RecentlyAdded),
+        ("Artists", &icons::MIC, Nav::Artists),
+        ("Albums", &icons::ALBUM, Nav::Albums),
+        ("Songs", &icons::NOTE, Nav::Songs),
+    ];
     rows = rows.child(side_head(t, "Library"));
     for (label, glyph, nav) in library {
         let selected = browsing && s.nav == nav;
@@ -404,24 +431,32 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         ));
     }
     if !s.lib.playlists.is_empty() {
-        rows = rows.child(side_head(t, "Playlists"));
+        rows = rows.child(side_head(t, "Playlists")).child(side_row(
+            t,
+            "nav-All Playlists".to_owned(),
+            icon(&icons::GRID, size::ICON).color(t.accent),
+            "All Playlists",
+            browsing && s.nav == Nav::Playlists,
+            Nav::Playlists,
+        ));
     }
     for playlist in &s.lib.playlists {
         let nav = Nav::Playlist(playlist.id.clone());
         let selected = browsing && s.nav == nav;
-        let lead = if playlist.artwork.is_empty() {
-            icon(&icons::PLAYLIST, size::ICON).color(t.accent)
+        let lead = if matches!(playlist.name.as_str(), "Favorite Songs" | "Favourite Songs") {
+            icon(&icons::STAR, size::ICON).color(t.accent)
         } else {
-            artwork(s, t, &playlist.artwork, Size::Thumb, 18.0, radius::XS)
+            side_lead(s, t, &playlist.artwork, &icons::PLAYLIST)
         };
-        rows = rows.child(side_row(
+        let line = side_row(
             t,
             format!("playlist-{}", playlist.id),
             lead,
             &playlist.name,
             selected,
             nav,
-        ));
+        );
+        rows = rows.child(with_menu(line, Target::Playlist(playlist.id.clone())));
     }
     col()
         .key("sidebar")
@@ -545,18 +580,23 @@ fn day(iso: &str) -> String {
 }
 
 fn song_head(s: &State, t: &Theme) -> El {
+    let narrow = compact(s);
+    let number = text(if narrow { "#" } else { "" })
+        .font(type_::SECTION)
+        .color(t.text_secondary);
     let mut head = row()
         .key("song-head")
         .w_full()
         .h(HEAD_H)
         .px(space::S2)
         .gap(space::S3)
-        .center_y();
+        .center_y()
+        .child(row().w(NUM_W).center().child(number));
     let names = |with_artist: bool| {
         let mut cells = row().grow(2.0).min_w(0.0).gap(space::S3).child(head_cell(
             s,
             t,
-            "Song",
+            "Title",
             SortKey::Title,
         ));
         if with_artist {
@@ -564,8 +604,8 @@ fn song_head(s: &State, t: &Theme) -> El {
         }
         cells
     };
-    if compact(s) {
-        head = head.child(el().w(20.0)).child(names(false));
+    if narrow {
+        head = head.child(names(false));
     } else {
         head = head.child(el().w(size::ROW_ART)).child(names(true)).child(
             row()
@@ -588,32 +628,45 @@ fn song_head(s: &State, t: &Theme) -> El {
             .justify_end()
             .child(head_cell(s, t, "Time", SortKey::Time)),
     )
+    // Over the More buttons.
+    .child(el().w(MORE_W))
 }
 
-/// Three bars for the song that is playing. They move while it plays and hold still when
-/// paused.
+/// The column that holds a track number, the play glyph on hover and the now-playing bars.
+const NUM_W: f32 = 20.0;
+/// The More button at the end of a row.
+const MORE_W: f32 = 24.0;
+
+/// Three bars for the song that is playing, 12px square. They move while it plays and hold
+/// still when paused, and under Reduce Motion.
 fn bars(s: &State, color: Color) -> El {
     const MOVING: [f32; 8] = [4.0, 9.0, 12.0, 7.0, 10.0, 5.0, 11.0, 6.0];
-    const STILL: [f32; 3] = [5.0, 9.0, 6.0];
+    const PAUSED: [f32; 3] = [5.0, 9.0, 6.0];
+    let still = STILL.load(Ordering::Relaxed);
     let mut bars = row().key("bars").h(12.0).gap(2.0);
-    for (n, still) in STILL.into_iter().enumerate() {
-        let height = if s.player.playing() {
+    for (n, paused) in PAUSED.into_iter().enumerate() {
+        let height = if still {
+            7.0
+        } else if s.player.playing() {
             MOVING[(s.beat as usize + n * 3) % MOVING.len()]
         } else {
-            still
+            paused
         };
         bars = bars.child(
             col()
                 .h(12.0)
                 .justify_end()
-                .child(el().w(3.0).h(height).radius(1.0).fill(color)),
+                .child(el().w(2.67).h(height).radius(1.0).fill(color)),
         );
     }
     bars
 }
 
-fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
-    let selected = s.selected == Some(i);
+/// SongList's row. `target` is a row of the track list, or a result from the catalogue, which
+/// can be played and queued but not selected.
+fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El {
+    let track = matches!(target, Target::Track(_));
+    let selected = track && s.selected == Some(i);
     let now_playing = s
         .player
         .current()
@@ -622,75 +675,125 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
     let lit = selected && s.list_active;
     let (primary, secondary) = if lit {
         (t.on_accent, t.on_accent)
-    } else if now_playing {
-        (t.accent, t.text_secondary)
     } else {
         (t.text_primary, t.text_secondary)
     };
+    let narrow = track && compact(s);
+    let key = if track {
+        format!("track-{i}")
+    } else {
+        format!("catalog-{}", song.id)
+    };
+    let select = move |s: &mut State| {
+        if track {
+            s.selected = Some(i);
+            s.list_active = true;
+            s.side_active = false;
+        }
+    };
     let mut line = row()
-        .key(format!("track-{i}"))
+        .key(key.clone())
         .role("row")
         .label(song.name.clone())
         .w_full()
-        .h(row_height(s))
+        .h(if narrow { size::ROW_COMPACT } else { size::ROW })
         .px(space::S2)
         .gap(space::S3)
         .radius(radius::SM)
         .center_y()
+        .hover_group_pointer()
+        // Hover is instant both ways in a list.
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .press_on_down()
         .on_press_tx(move |s: &mut State, tx| {
             // No animation: selection answers in the frame of the press.
             tx.instant();
-            s.selected = Some(i);
-            s.list_active = true;
+            select(s);
         })
-        .on_double_press_tx(move |s: &mut State, tx| {
-            tx.instant();
-            s.play_track(i);
+        .on_double_press_tx({
+            let target = target.clone();
+            move |s: &mut State, tx| {
+                tx.instant();
+                s.play(&target);
+            }
         })
-        .on_secondary_press(move |s: &mut State, at, tx| {
-            tx.instant();
-            s.selected = Some(i);
-            s.list_active = true;
-            s.menu = Some((Target::Track(i), at));
+        .on_secondary_press({
+            let target = target.clone();
+            move |s: &mut State, at, tx| {
+                tx.instant();
+                select(s);
+                menus::open(s, target.clone(), at, tx);
+            }
         });
     line = if lit {
         line.fill(t.accent_fill)
     } else if selected {
         line.fill(t.fill_selected)
     } else {
-        line.fill(Color::TRANSPARENT)
-            .hover(t.fill_hover)
-            .hover_motion(Anim::INSTANT, Anim::INSTANT)
-            .hover_motion(Anim::INSTANT, Anim::INSTANT)
+        line.fill(Color::TRANSPARENT).hover(t.fill_hover)
     };
-    // A hairline above every row but the first, hidden next to a selected row. The element is
-    // always there, so selecting a row changes colours and nothing else.
-    let hairline = i > 0 && !selected && s.selected != Some(i - 1);
-    line = line.child(
-        el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
-            .h(1.0)
-            .fill(if hairline {
-                t.separator
-            } else {
-                Color::TRANSPARENT
-            }),
-    );
+    // A hairline above every row but the first. It goes next to a selected row, and under the
+    // pointer. The element is always there, so selecting changes colours and nothing else.
+    let hairline = i > 0 && !selected && !(track && i > 0 && s.selected == Some(i - 1));
+    let rule = el()
+        .pin(Some(space::S2), Some(0.0), Some(space::S2), None)
+        .h(1.0)
+        .fill(if hairline {
+            t.separator
+        } else {
+            Color::TRANSPARENT
+        });
+    line = line.child(if hairline {
+        rule.group_opacity(1.0, 0.0)
+    } else {
+        rule
+    });
+
+    // The number column: the bars for the song that is playing, else a play glyph under the
+    // pointer, over the track number where there is one. A click on it plays.
+    let mut number = row()
+        .key(format!("{key}-play"))
+        .role("button")
+        .label("Play")
+        .w(NUM_W)
+        .h_full()
+        .center()
+        .press_on_down()
+        .on_press_tx({
+            let target = target.clone();
+            move |s: &mut State, tx| {
+                tx.instant();
+                select(s);
+                s.play(&target);
+            }
+        });
+    if now_playing {
+        number = number.child(bars(s, if lit { t.on_accent } else { t.accent }));
+    } else {
+        if narrow {
+            number = number.child(
+                text(song.track_no.to_string())
+                    .font(type_::NUMBER)
+                    .color(secondary)
+                    .group_opacity(1.0, 0.0),
+            );
+        }
+        number = number.child(
+            row()
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .group_opacity(0.0, 1.0)
+                .child(icon(&icons::PLAY, 12.0).color(primary)),
+        );
+    }
+    line = line.child(number);
+
     let title = text(song.name.clone())
         .font(type_::BODY)
         .color(primary)
         .truncate();
-    if compact(s) {
-        let number = if now_playing {
-            bars(s, primary)
-        } else {
-            text(song.track_no.to_string())
-                .font(type_::NUMBER)
-                .color(secondary)
-        };
-        line = line
-            .child(row().w(20.0).center().child(number))
-            .child(title.grow(2.0).min_w(0.0));
+    if narrow {
+        line = line.child(title.grow(2.0).min_w(0.0));
     } else {
         let titles = col().grow(2.0).min_w(0.0).gap(1.0).child(title).child(
             text(song.artist.clone())
@@ -698,47 +801,61 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
                 .color(secondary)
                 .truncate(),
         );
-        let mut cover = el().size(size::ROW_ART, size::ROW_ART).child(artwork(
-            s,
-            t,
-            &song.artwork,
-            Size::Thumb,
-            size::ROW_ART,
-            radius::XS,
-        ));
-        if now_playing {
-            // The bars sit over the cover, dimmed so they read.
-            cover = cover.child(
-                row()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .radius(radius::XS)
-                    .fill(t.bg_window.alpha(0.6))
-                    .center()
-                    .child(bars(s, t.accent)),
-            );
-        }
-        line = line.child(cover).child(titles).child(
-            text(song.album.clone())
-                .font(type_::BODY)
-                .color(secondary)
-                .truncate()
-                .grow(1.4)
-                .min_w(0.0),
-        );
-        if dated(s) {
-            line = line.child(
-                text(day(s.track_added(i)))
-                    .font(type_::NUMBER)
+        line = line
+            .child(artwork(
+                s,
+                t,
+                &song.artwork,
+                Size::Thumb,
+                size::ROW_ART,
+                radius::XS,
+            ))
+            .child(titles)
+            .child(
+                text(song.album.clone())
+                    .font(type_::BODY)
                     .color(secondary)
-                    .w(ADDED_W),
+                    .truncate()
+                    .grow(1.4)
+                    .min_w(0.0),
             );
+        if dated(s) {
+            let added = if track {
+                day(s.track_added(i))
+            } else {
+                String::new()
+            };
+            line = line.child(text(added).font(type_::NUMBER).color(secondary).w(ADDED_W));
         }
     }
+    // More: shown under the pointer and on the selected row. It opens the menu under itself.
+    let more_key = format!("{key}-more");
+    let more = row()
+        .key(more_key.clone())
+        .role("button")
+        .label("More")
+        .size(MORE_W, MORE_W)
+        .radius(radius::SM)
+        .center()
+        .hover(t.fill_hover)
+        .press(t.fill_press)
+        .press_on_down()
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            select(s);
+            menus::open(s, target.clone(), more_key.clone(), tx);
+        })
+        .child(icon(&icons::MORE, size::ICON).color(primary));
     line.child(time_cell(
         duration(song.duration_ms),
         secondary,
         type_::NUMBER,
     ))
+    .child(if selected {
+        more
+    } else {
+        more.group_opacity(0.0, 1.0)
+    })
 }
 
 /// The top of an album or playlist page: large artwork, title, who it is by, a line of facts.
@@ -769,22 +886,39 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
         }
         _ => return None,
     };
-    let shadow = Color {
+    let shadow = |alpha: f32| Color {
         r: 0.0,
         g: 0.0,
         b: 0.0,
-        a: if dark { 0.5 } else { 0.16 },
+        a: alpha,
     };
-    let cover =
-        artwork(s, t, art, Size::Tile, size::HERO_ART, radius::MD).shadow(8.0, 24.0, shadow);
+    // `shadow-artwork`: two layers. The only artwork with a shadow.
+    let cover = artwork(s, t, art, Size::Tile, size::HERO_ART, radius::MD)
+        .shadow(8.0, 24.0, shadow(if dark { 0.5 } else { 0.16 }))
+        .shadow(2.0, 5.0, shadow(if dark { 0.3 } else { 0.08 }));
     let mut words = col().grow(1.0).min_w(0.0).child(
         text(name.clone())
+            .key("page-title")
             .font(type_::LARGE_TITLE)
             .color(t.text_primary)
-            .truncate(),
+            .truncate()
+            .selectable(true),
     );
     if let Some(artist) = artist {
-        words = words.child(text(artist).font(type_::TITLE).color(t.accent).truncate());
+        let name = artist.clone();
+        words = words.child(
+            text(artist)
+                .key("page-artist")
+                .role("link")
+                .font(type_::TITLE)
+                .color(t.accent)
+                .truncate()
+                .press_on_down()
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.instant();
+                    s.go(Nav::Artist(name.clone()));
+                }),
+        );
     }
     words = words.child(
         text(facts.to_uppercase())
@@ -792,6 +926,23 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
             .color(t.text_secondary)
             .truncate()
             .mt(space::S1),
+    );
+    // Play and Shuffle: both primary, 120px wide, side by side.
+    let play = |key: &str, label: &str, glyph: &'static Icon, shuffle: bool| {
+        button(t, key, label, Some(glyph), true)
+            .min_w(120.0)
+            .press_on_down()
+            .on_press_tx(move |s: &mut State, tx| {
+                tx.instant();
+                s.play_all(shuffle);
+            })
+    };
+    words = words.child(
+        row()
+            .gap(space::S3)
+            .mt(space::S5)
+            .child(play("page-play", "Play", &icons::PLAY, false))
+            .child(play("page-shuffle", "Shuffle", &icons::SHUFFLE, true)),
     );
     Some(
         row()
@@ -852,7 +1003,8 @@ fn track_page(s: &State, look: Look) -> El {
         Some(header) if on_page => page.child(header),
         _ => page.child(title_block(t, page_title(s))),
     };
-    page = page.child(tools(s, t, tally(t, count)));
+    // On an album or playlist page the header already counts the songs.
+    page = page.child(tools(s, t, if on_page { el() } else { tally(t, count) }));
     if count == 0 {
         let message = format!("Nothing here matches “{}”.", s.filter.text.trim());
         return page.child(Message::new("No Results", message).build(t));
@@ -869,7 +1021,7 @@ fn track_page(s: &State, look: Look) -> El {
                 None => Cow::Owned(format!("track-{i}")),
             },
             move |s: &State, i| match s.track(i) {
-                Some(song) => song_row(s, t, song, i),
+                Some(song) => song_line(s, t, song, Target::Track(i), i),
                 None => el().h(row_height(s)),
             },
         )
@@ -905,87 +1057,9 @@ fn catalog_section(s: &State, t: &Theme) -> El {
             .pb(space::S2),
     );
     for (i, song) in s.catalog.iter().enumerate() {
-        list = list.child(catalog_row(s, t, song, i));
+        list = list.child(song_line(s, t, song, Target::Catalog(i), i));
     }
     list
-}
-
-fn catalog_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
-    let now_playing = s
-        .player
-        .current()
-        .is_some_and(|current| current.id == song.id);
-    let titles = col()
-        .grow(2.0)
-        .min_w(0.0)
-        .gap(1.0)
-        .child(
-            text(song.name.clone())
-                .font(type_::BODY)
-                .color(if now_playing {
-                    t.accent
-                } else {
-                    t.text_primary
-                })
-                .truncate(),
-        )
-        .child(
-            text(song.artist.clone())
-                .font(type_::CALLOUT)
-                .color(t.text_secondary)
-                .truncate(),
-        );
-    row()
-        .key(format!("catalog-{}", song.id))
-        .role("row")
-        .label(song.name.clone())
-        .w_full()
-        .h(size::ROW)
-        .px(space::S2)
-        .gap(space::S3)
-        .radius(radius::SM)
-        .center_y()
-        .hover(t.fill_hover)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_double_press_tx(move |s: &mut State, tx| {
-            tx.instant();
-            s.play(&Target::Catalog(i));
-        })
-        .on_secondary_press(move |s: &mut State, at, tx| {
-            tx.instant();
-            s.menu = Some((Target::Catalog(i), at));
-        })
-        .child(
-            el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
-                .h(1.0)
-                .fill(if i > 0 {
-                    t.separator
-                } else {
-                    Color::TRANSPARENT
-                }),
-        )
-        .child(artwork(
-            s,
-            t,
-            &song.artwork,
-            Size::Thumb,
-            size::ROW_ART,
-            radius::XS,
-        ))
-        .child(titles)
-        .child(
-            text(song.album.clone())
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .truncate()
-                .grow(1.4)
-                .min_w(0.0),
-        )
-        .child(time_cell(
-            duration(song.duration_ms),
-            t.text_secondary,
-            type_::NUMBER,
-        ))
 }
 
 /// A page whose `top` stays put while `body` scrolls under it, so the title, the sort and the
@@ -1012,113 +1086,182 @@ fn pinned(key: String, top: El, body: El, k: &Kit) -> El {
 
 // ---------------------------------------------------------------- grids
 
-fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
-    let Some(album) = s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) else {
-        return el().size(side, side + TILE_TEXT_H);
-    };
-    let id = album.id.clone();
-    col()
+/// What an AlbumTile shows and does.
+struct Tile<'a> {
+    /// Unique among the tiles on screen.
+    key: String,
+    title: &'a str,
+    /// The line under the title. An artist has none.
+    sub: Option<String>,
+    art: &'a str,
+    /// An artist: round artwork, the name centred.
+    round: bool,
+    /// Where a click goes.
+    nav: Nav,
+    /// What the play and More buttons act on. Without one the tile has no buttons.
+    target: Option<Target>,
+}
+
+/// AlbumTile: square artwork with a title and one line under it. Hover shows two round
+/// buttons on the artwork, play at bottom left and More at bottom right.
+fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
+    let Tile {
+        key,
+        title,
+        sub,
+        art,
+        round,
+        nav,
+        target,
+    } = tile;
+    let corner = if round { side / 2.0 } else { radius::SM };
+    let mut cover = el()
+        .size(side, side)
+        .child(artwork(s, t, art, Size::Tile, side, corner));
+    if let Some(target) = &target {
+        let more_key = format!("tile-more-{key}");
+        cover = cover
+            .child(
+                tile_button(t, format!("tile-play-{key}"), "Play", &icons::PLAY)
+                    .pin(Some(space::S2), None, None, Some(space::S2))
+                    .on_press_tx({
+                        let target = target.clone();
+                        move |s: &mut State, tx| {
+                            tx.instant();
+                            s.play(&target);
+                        }
+                    }),
+            )
+            .child(
+                tile_button(t, more_key.clone(), "More", &icons::MORE)
+                    .pin(None, None, Some(space::S2), Some(space::S2))
+                    .on_press_tx({
+                        let target = target.clone();
+                        move |s: &mut State, tx| {
+                            tx.instant();
+                            menus::open(s, target.clone(), more_key.clone(), tx);
+                        }
+                    }),
+            );
+    }
+    let mut name = text(title.to_owned())
+        .font(type_::BODY)
+        .color(t.text_primary)
+        .truncate()
+        .w(side)
+        .mt(if round { space::S2 } else { space::S1H });
+    if round {
+        name = name.align(Align::Center);
+    }
+    let mut tile = col()
         .role("button")
-        .label(album.name.clone())
+        .label(title.to_owned())
         .size(side, side + TILE_TEXT_H)
         .press_on_down()
         .on_press_tx(move |s: &mut State, tx| {
             tx.instant();
-            s.go(Nav::Album(id.clone()));
-        })
-        .on_secondary_press({
-            let id = album.id.clone();
-            move |s: &mut State, at, tx| {
-                tx.instant();
-                s.menu = Some((Target::Album(id.clone()), at));
-            }
+            s.go(nav.clone());
         })
         .hover_group_pointer()
-        .child(
-            el().size(side, side)
-                .child(artwork(s, t, &album.artwork, Size::Tile, side, radius::SM))
-                .child(
-                    tile_button(
-                        t,
-                        format!("tile-play-{}", album.id),
-                        "Play",
-                        &icons::PLAY,
-                        true,
-                    )
-                    .pin(Some(space::S2), None, None, Some(space::S2))
-                    .on_press_tx({
-                        let id = album.id.clone();
-                        move |s: &mut State, tx| {
-                            tx.instant();
-                            s.play(&Target::Album(id.clone()));
-                        }
-                    }),
-                )
-                .child(
-                    tile_button(
-                        t,
-                        format!("tile-more-{}", album.id),
-                        "More",
-                        &icons::MORE,
-                        false,
-                    )
-                    .pin(None, None, Some(space::S2), Some(space::S2))
-                    .on_press_tx({
-                        let id = album.id.clone();
-                        move |s: &mut State, tx| {
-                            tx.instant();
-                            if let Some(at) = tx.press_point() {
-                                let at = rune::PointerPress {
-                                    x: at.window_x,
-                                    y: at.window_y,
-                                };
-                                s.menu = Some((Target::Album(id.clone()), at));
-                            }
-                        }
-                    }),
-                ),
-        )
-        .child(
-            text(album.name.clone())
-                .font(type_::BODY)
-                .color(t.text_primary)
-                .truncate()
-                .w(side)
-                .mt(space::S1H),
-        )
-        .child(
-            text(album.artist.clone())
+        .child(cover)
+        .child(name);
+    if let Some(target) = target {
+        tile = tile.on_secondary_press(move |s: &mut State, at, tx| {
+            tx.instant();
+            menus::open(s, target.clone(), at, tx);
+        });
+    }
+    match sub {
+        Some(sub) => tile.child(
+            text(sub)
                 .font(type_::CALLOUT)
                 .color(t.text_secondary)
                 .truncate()
                 .w(side)
                 .mt(1.0),
-        )
+        ),
+        None => tile,
+    }
 }
 
-/// A round button over a tile's cover, shown while the pointer is on the tile. The play
-/// button is in the accent and shrinks a little when pressed.
-fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon, primary: bool) -> El {
-    let (fill, ink) = if primary {
-        (t.accent, t.on_accent)
-    } else {
-        (t.bg_raised, t.text_primary)
-    };
-    let button = row()
+/// A round `size-control` button over a tile's cover, on `overlay-scrim`. It shows while the
+/// pointer is on the tile, turns `accent-fill` under the pointer and shrinks to 92% when
+/// pressed.
+fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon) -> El {
+    row()
         .key(key)
         .role("button")
         .label(label.to_owned())
-        .size(32.0, 32.0)
-        .radius(16.0)
+        .size(size::CONTROL, size::CONTROL)
+        .radius(size::CONTROL / 2.0)
         .center()
-        .fill(fill)
+        .fill(t.overlay_scrim)
+        .hover_fill(t.accent_fill)
+        .hover_alone()
+        .press_scale(0.92)
+        .press_on_down()
         .group_opacity(0.0, 1.0)
-        .child(icon(glyph, size::ICON).color(ink));
-    if primary {
-        button.press_scale(0.92)
-    } else {
-        button
-    }
+        .child(icon(glyph, 14.0).color(t.on_overlay))
+}
+
+fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
+    let Some(album) = s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) else {
+        return el().size(side, side + TILE_TEXT_H);
+    };
+    let spec = Tile {
+        key: album.id.clone(),
+        title: &album.name,
+        sub: Some(album.artist.clone()),
+        art: &album.artwork,
+        round: false,
+        nav: Nav::Album(album.id.clone()),
+        target: Some(Target::Album(album.id.clone())),
+    };
+    tile(s, t, spec, side)
+}
+
+fn artist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
+    let at = s.artist_rows.get(i).map(|&a| a as usize);
+    let Some(artist) = at.and_then(|a| s.lib.artists.get(a)) else {
+        return el().size(side, side + TILE_TEXT_H);
+    };
+    let spec = Tile {
+        key: artist.id.clone(),
+        title: &artist.name,
+        sub: None,
+        art: at
+            .and_then(|a| s.lib.artist_art.get(a))
+            .map_or("", String::as_str),
+        round: true,
+        nav: Nav::Artist(artist.name.clone()),
+        target: None,
+    };
+    tile(s, t, spec, side)
+}
+
+fn playlist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
+    let Some(list) = s
+        .artist_rows
+        .get(i)
+        .and_then(|&p| s.lib.playlists.get(p as usize))
+    else {
+        return el().size(side, side + TILE_TEXT_H);
+    };
+    let songs = s.lib.playlist_tracks.get(&list.id).map_or(0, Vec::len);
+    let spec = Tile {
+        key: list.id.clone(),
+        title: &list.name,
+        sub: Some(if songs == 0 {
+            "Playlist".to_owned()
+        } else {
+            count(songs, "song")
+        }),
+        art: &list.artwork,
+        round: false,
+        nav: Nav::Playlist(list.id.clone()),
+        target: Some(Target::Playlist(list.id.clone())),
+    };
+    tile(s, t, spec, side)
 }
 
 /// How many columns fit `width`, and how wide each tile is so they fill it exactly. Tiles are at
@@ -1161,28 +1304,31 @@ fn album_sorts(s: &State, t: &Theme) -> El {
     chips
 }
 
-fn album_grid(s: &State, look: Look, content_w: f32) -> El {
+/// A page of tiles under a title: the tools line, then a grid that fills each row with as many
+/// `size-tile` columns as fit.
+fn grid_page(
+    s: &State,
+    look: Look,
+    content_w: f32,
+    left: El,
+    count: usize,
+    key: fn(&State, usize) -> String,
+    build: fn(&State, &Theme, usize, f32) -> El,
+) -> El {
     let t = look.t;
-    let left = if s.nav == Nav::RecentlyAdded {
-        text(count(s.grid.len(), "album"))
-            .font(type_::CALLOUT)
-            .color(t.text_secondary)
-    } else {
-        album_sorts(s, t)
-    };
     let top = col()
         .w_full()
         .child(title_block(t, page_title(s)))
         .child(tools(s, t, left));
-    let key = format!("grid-{}", s.page);
-    if s.grid.is_empty() {
+    let page = format!("grid-{}", s.page);
+    if count == 0 {
         let filter = s.filter.text.trim();
         let body = if filter.is_empty() {
             el()
         } else {
             Message::new("No Results", format!("Nothing here matches “{filter}”.")).build(t)
         };
-        return pinned(key, top, body, look.k);
+        return pinned(page, top, body, look.k);
     }
     let (columns, side) = grid_columns(content_w - 2.0 * space::S8);
     let grid = col()
@@ -1190,88 +1336,84 @@ fn album_grid(s: &State, look: Look, content_w: f32) -> El {
         .w_full()
         .gaps(space::S5, space::S4)
         .virtual_grid(
-            s.grid.len(),
+            count,
             (side, side + TILE_TEXT_H),
-            |s: &State, i| match s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) {
-                Some(album) => Cow::Owned(format!("album-{}", album.id)),
-                None => Cow::Owned(format!("gone-{i}")),
-            },
-            move |s: &State, i| album_tile(s, t, i, side),
+            move |s: &State, i| Cow::Owned(key(s, i)),
+            move |s: &State, i| build(s, t, i, side),
         )
         .virtual_grid_cols(columns)
         // Resizing changes the tile size, so the tiles are rebuilt with the width.
         .virtual_rows_version((s.rev, side.to_bits()));
-    pinned(key, top, col().w_full().px(space::S8).child(grid), look.k)
+    pinned(page, top, col().w_full().px(space::S8).child(grid), look.k)
 }
 
-fn artists(s: &State, look: Look) -> El {
-    let t = look.t;
-    let rows = col()
-        .key("artist-rows")
-        .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            s.artist_rows.len(),
-            size::ROW_COMPACT,
-            |s: &State, i| match s
-                .artist_rows
-                .get(i)
-                .and_then(|&a| s.lib.artists.get(a as usize))
-            {
-                Some(artist) => Cow::Owned(format!("artist-{}", artist.id)),
-                None => Cow::Owned(format!("gone-{i}")),
-            },
-            move |s: &State, i| {
-                let Some(artist) = s
-                    .artist_rows
-                    .get(i)
-                    .and_then(|&a| s.lib.artists.get(a as usize))
-                else {
-                    return el().h(size::ROW_COMPACT);
-                };
-                let name = artist.name.clone();
-                row()
-                    .role("button")
-                    .label(artist.name.clone())
-                    .w_full()
-                    .h(size::ROW_COMPACT)
-                    .px(space::S2)
-                    .radius(radius::SM)
-                    .center_y()
-                    .hover(t.fill_hover)
-                    .hover_motion(Anim::INSTANT, Anim::INSTANT)
-                    .press_on_down()
-                    .on_press_tx(move |s: &mut State, tx| {
-                        tx.instant();
-                        s.go(Nav::Artist(name.clone()));
-                    })
-                    .child(
-                        el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
-                            .h(1.0)
-                            .fill(if i > 0 {
-                                t.separator
-                            } else {
-                                Color::TRANSPARENT
-                            }),
-                    )
-                    .child(
-                        text(artist.name.clone())
-                            .font(type_::BODY)
-                            .color(t.text_primary)
-                            .truncate(),
-                    )
-            },
-        )
-        .virtual_rows_version(s.rev);
-    let tally = text(count(s.artist_rows.len(), "artist"))
+fn tally_of(t: &Theme, n: usize, noun: &str) -> El {
+    text(count(n, noun))
         .font(type_::CALLOUT)
-        .color(t.text_secondary);
-    let top = col()
-        .w_full()
-        .child(title_block(t, page_title(s)))
-        .child(tools(s, t, tally));
-    let body = col().w_full().px(space::S8 - space::S2).child(rows);
-    pinned(format!("artists-{}", s.page), top, body, look.k)
+        .color(t.text_secondary)
+}
+
+fn album_grid(s: &State, look: Look, content_w: f32) -> El {
+    let left = if s.nav == Nav::RecentlyAdded {
+        tally_of(look.t, s.grid.len(), "album")
+    } else {
+        album_sorts(s, look.t)
+    };
+    let key = |s: &State, i: usize| match s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize))
+    {
+        Some(album) => format!("album-{}", album.id),
+        None => format!("gone-{i}"),
+    };
+    grid_page(s, look, content_w, left, s.grid.len(), key, album_tile)
+}
+
+/// Artists as round tiles. Apple gives a library artist no picture, so each shows the cover of
+/// one of their albums.
+fn artist_grid(s: &State, look: Look, content_w: f32) -> El {
+    let left = tally_of(look.t, s.artist_rows.len(), "artist");
+    let key = |s: &State, i: usize| {
+        let artist = s
+            .artist_rows
+            .get(i)
+            .and_then(|&a| s.lib.artists.get(a as usize));
+        match artist {
+            Some(artist) => format!("artist-{}", artist.id),
+            None => format!("gone-{i}"),
+        }
+    };
+    grid_page(
+        s,
+        look,
+        content_w,
+        left,
+        s.artist_rows.len(),
+        key,
+        artist_tile,
+    )
+}
+
+/// All Playlists.
+fn playlist_grid(s: &State, look: Look, content_w: f32) -> El {
+    let left = tally_of(look.t, s.artist_rows.len(), "playlist");
+    let key = |s: &State, i: usize| {
+        let list = s
+            .artist_rows
+            .get(i)
+            .and_then(|&p| s.lib.playlists.get(p as usize));
+        match list {
+            Some(list) => format!("playlist-tile-{}", list.id),
+            None => format!("gone-{i}"),
+        }
+    };
+    grid_page(
+        s,
+        look,
+        content_w,
+        left,
+        s.artist_rows.len(),
+        key,
+        playlist_tile,
+    )
 }
 
 // ---------------------------------------------------------------- empty states
@@ -1320,21 +1462,9 @@ impl Message {
             );
         if let Some(label) = self.action {
             body = body.child(
-                row()
-                    .key("connect")
-                    .role("button")
-                    .label(label)
-                    .focusable(true)
-                    .h(size::CONTROL)
-                    .px(14.0)
+                button(t, "connect", label, None, true)
                     .mt(space::S3)
-                    .radius(radius::SM)
-                    .center()
-                    .fill(t.accent_fill)
-                    .hover(t.fill_hover)
-                    .hover_motion(Anim::INSTANT, Anim::INSTANT)
-                    .on_press(|s: &mut State| s.connect())
-                    .child(text(label).font(type_::BODY_STRONG).color(t.on_accent)),
+                    .on_press(|s: &mut State| s.connect()),
             );
         }
         body
@@ -1374,10 +1504,10 @@ fn connect_message(s: &State) -> Option<Message> {
     }
 }
 
-// ---------------------------------------------------------------- playback
+// ---------------------------------------------------------------- controls
 
 const QUEUE_W: f32 = 300.0;
-/// Artwork in the transport bar.
+/// Artwork in the transport bar, and the height of the well it sits in.
 const BAR_ART: f32 = 44.0;
 
 /// "3:07".
@@ -1386,50 +1516,304 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
-/// A square button holding one glyph.
-fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, color: Color) -> El {
-    row()
+/// The states of an icon button.
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Normal,
+    /// A toggle that is on: `accent` on `fill-selected`.
+    On,
+    /// `text-tertiary`, no hover, no press.
+    Disabled,
+}
+
+/// IconButton: a `size-control` square holding one glyph in `text-primary`. `large` is the 36px
+/// play button with its 20px glyph.
+fn icon_button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    state: Btn,
+    large: bool,
+) -> El {
+    let (side, glyph_side) = if large {
+        (36.0, 20.0)
+    } else {
+        (size::CONTROL, size::ICON)
+    };
+    let button = row()
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .size(side, side)
+        .radius(radius::SM)
+        .center();
+    let ink = match state {
+        Btn::Normal => t.text_primary,
+        Btn::On => t.accent,
+        Btn::Disabled => t.text_tertiary,
+    };
+    let button = button.child(icon(glyph, glyph_side).color(ink));
+    if state == Btn::Disabled {
+        return button.disabled(true);
+    }
+    button
+        .role("button")
+        .help(label.to_owned())
+        .fill(if state == Btn::On {
+            t.fill_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.fill_hover)
+        .press(t.fill_press)
+        .press_on_down()
+}
+
+/// Button: a labelled action, `size-control` tall. Primary is `accent-fill` with `on-accent`
+/// text, secondary is `fill-control` with `accent` text. Hover and press lay their fills over it.
+fn button(t: &Theme, key: &str, label: &str, glyph: Option<&'static Icon>, primary: bool) -> El {
+    let (fill, ink) = if primary {
+        (t.accent_fill, t.on_accent)
+    } else {
+        (t.fill_control, t.accent)
+    };
+    let mut button = row()
         .key(key.to_owned())
         .role("button")
         .label(label.to_owned())
-        .help(label.to_owned())
-        .size(size::CONTROL, size::CONTROL)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.focus_ring)
+        .h(size::CONTROL)
+        .px(14.0)
+        .gap(space::S1H)
         .radius(radius::SM)
         .center()
+        .fill(fill)
         .hover(t.fill_hover)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .press(t.fill_press)
-        .press_on_down()
-        .child(icon(glyph, size::ICON).color(color))
+        .press(t.fill_press);
+    if let Some(glyph) = glyph {
+        button = button.child(icon(glyph, size::ICON).color(ink));
+    }
+    button.child(text(label.to_owned()).font(type_::BODY_STRONG).color(ink))
 }
 
-/// A button with nothing to act on: `text-tertiary`, no hover, no press.
-fn disabled_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon) -> El {
+/// What a slider reports: where the pointer is as a fraction, a step from the arrow keys, or
+/// that the drag was called off.
+#[derive(Clone, Copy)]
+enum Slide {
+    /// The value under the pointer. `done` is true on release.
+    To {
+        value: f32,
+        done: bool,
+    },
+    /// Left or right arrow: 5% down or up.
+    Step(f32),
+    Cancelled,
+}
+
+/// Slider: a 4px track in `fill-press` filled with `text-secondary`. No thumb at rest. Under
+/// the pointer a 12px `text-primary` thumb shows and the fill darkens. A press anywhere jumps
+/// there and drags from it. Neutral, never the accent.
+fn slider(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    value: f32,
+    hit: f32,
+    on: fn(&mut State, Slide),
+) -> El {
+    const TRACK: f32 = 4.0;
+    const THUMB: f32 = 12.0;
+    let value = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Two flexible parts share the width in the value's proportion.
+    let (done, left) = (value.max(0.0001), (1.0 - value).max(0.0001));
+    let fill = el()
+        .grow(done)
+        .h_full()
+        .radius(TRACK / 2.0)
+        .fill(t.text_secondary)
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(TRACK / 2.0)
+                .fill(t.text_primary)
+                .group_opacity(0.0, 1.0),
+        );
+    let track = row()
+        .w_full()
+        .h(TRACK)
+        .radius(TRACK / 2.0)
+        .fill(t.fill_press)
+        .child(fill)
+        .child(el().grow(left));
+    let thumb = row()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center_y()
+        .child(el().grow(done))
+        .child(
+            el().size(THUMB, THUMB)
+                .radius(THUMB / 2.0)
+                .mx(-THUMB / 2.0)
+                .fill(t.text_primary)
+                .group_opacity(0.0, 1.0),
+        )
+        .child(el().grow(left));
     row()
         .key(key.to_owned())
+        .role("slider")
         .label(label.to_owned())
-        .size(size::CONTROL, size::CONTROL)
-        .center()
-        .child(icon(glyph, size::ICON).color(t.text_tertiary))
+        .w_full()
+        .h(hit)
+        .center_y()
+        .hover_group()
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.focus_ring)
+        .on_drag(move |s: &mut State, drag: &mut Drag, tx| {
+            tx.instant();
+            let value = (drag.x / drag.w.max(1.0)).clamp(0.0, 1.0);
+            let up = drag.phase == Phase::Up;
+            on(
+                s,
+                if up && drag.cancelled() {
+                    Slide::Cancelled
+                } else {
+                    Slide::To { value, done: up }
+                },
+            );
+        })
+        .on_key(move |s: &mut State, event, tx| {
+            let step = match event.key {
+                Key::Left => -0.05,
+                Key::Right => 0.05,
+                _ => return false,
+            };
+            tx.instant();
+            on(s, Slide::Step(step));
+            true
+        })
+        .child(track)
+        .child(thumb)
 }
 
-/// The bar along the bottom: controls, what is playing, the queue button.
+// ---------------------------------------------------------------- transport bar
+
+/// The scrubber follows the pointer while it drags and seeks once, on release.
+fn scrub(s: &mut State, slide: Slide) {
+    let duration = s.player.duration();
+    match slide {
+        Slide::To { value, done: false } => s.scrub = Some(value * duration as f32),
+        Slide::To { value, done: true } => {
+            s.scrub = None;
+            s.player.seek(f64::from(value) * duration);
+        }
+        Slide::Step(by) => {
+            let to = s.player.position() + f64::from(by) * duration;
+            s.player.seek(to.clamp(0.0, duration));
+        }
+        Slide::Cancelled => s.scrub = None,
+    }
+}
+
+/// The now-playing well: artwork flush left, the title between the two times, artist and
+/// album under it, the scrubber along the bottom. With nothing playing, one note glyph.
+fn well(s: &State, t: &Theme) -> El {
+    let well = row()
+        .key("now-playing")
+        .w_full()
+        .max_w(520.0)
+        .h(BAR_ART)
+        .radius(radius::MD)
+        .fill(t.fill_control);
+    let player = &s.player;
+    let Some(song) = player.current() else {
+        return well
+            .center()
+            .child(icon(&icons::NOTE, size::ICON).color(t.text_tertiary));
+    };
+    let duration = player.duration();
+    let at = s.scrub.map_or(player.position(), f64::from);
+    // An error is a plain sentence where the artist was.
+    let by = if player.error.is_some() {
+        "Couldn't play this song. Check your connection and your Apple Music subscription."
+            .to_owned()
+    } else if song.album.is_empty() {
+        song.artist.clone()
+    } else {
+        format!("{} — {}", song.artist, song.album)
+    };
+    let time = |label: String, align: Align| {
+        text(label)
+            .font(type_::TIME)
+            .color(t.text_secondary)
+            .w(36.0)
+            .align(align)
+    };
+    let line = row()
+        .w_full()
+        .gap(space::S2)
+        .center_y()
+        .child(time(clock(at), Align::Start))
+        .child(
+            text(song.name.clone())
+                .font(type_::BODY_STRONG)
+                .color(t.text_primary)
+                .truncate()
+                .align(Align::Center)
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(time(format!("-{}", clock(duration - at)), Align::End));
+    let sub = text(by)
+        .font(type_::CALLOUT)
+        .color(t.text_secondary)
+        .truncate()
+        .align(Align::Center)
+        .w_full();
+    let fraction = if duration > 0.0 {
+        (at / duration) as f32
+    } else {
+        0.0
+    };
+    let body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .justify_center()
+        .px(space::S3)
+        .gap(1.0)
+        .child(line)
+        .child(sub)
+        .child(slider(t, "scrubber", "Position", fraction, 10.0, scrub).mb(-1.0));
+    let cover = artwork(s, t, &song.artwork, Size::Thumb, BAR_ART, 0.0).corners([
+        radius::MD,
+        0.0,
+        0.0,
+        radius::MD,
+    ]);
+    well.child(cover).child(body)
+}
+
+/// TransportBar: controls on the left, the now-playing well in the middle, Playing Next on the
+/// right. `size-transport` tall on `bg-bar`. It never hides or scrolls.
 fn transport(s: &State, look: Look) -> El {
     let t = look.t;
     let player = &s.player;
     let idle = player.current().is_none();
-    let ink = if idle {
-        t.text_tertiary
-    } else {
-        t.text_primary
-    };
-    let lit = |on: bool| if on { t.accent } else { t.text_secondary };
     let act = |button: El, action: fn(&mut State)| {
         button.on_press_tx(move |s: &mut State, tx| {
             tx.instant();
             action(s);
         })
     };
+    let toggle = |on: bool| if on { Btn::On } else { Btn::Normal };
+    // A disabled control takes no press.
+    let needs =
+        |button: El, action: fn(&mut State)| if idle { button } else { act(button, action) };
+    // With nothing playing, Previous, Play and Next are disabled.
+    let needs_song = if idle { Btn::Disabled } else { Btn::Normal };
     let (repeat_glyph, repeat_label) = match player.queue.repeat {
         Repeat::Off => (&icons::REPEAT, "Repeat"),
         Repeat::All => (&icons::REPEAT, "Repeat All"),
@@ -1442,6 +1826,8 @@ fn transport(s: &State, look: Look) -> El {
     };
     let controls = row()
         .key("controls")
+        .grow(1.0)
+        .min_w(0.0)
         .gap(space::S1)
         .center_y()
         .child(act(
@@ -1450,135 +1836,50 @@ fn transport(s: &State, look: Look) -> El {
                 "shuffle",
                 "Shuffle",
                 &icons::SHUFFLE,
-                lit(player.queue.shuffle),
+                toggle(player.queue.shuffle),
+                false,
             ),
-            |s| {
-                s.player.toggle_shuffle();
-            },
+            |s| s.player.toggle_shuffle(),
         ))
-        .child(if idle {
-            disabled_button(t, "previous", "Previous", &icons::PREVIOUS)
-        } else {
-            act(
-                icon_button(t, "previous", "Previous", &icons::PREVIOUS, ink),
-                |s| s.player.previous(),
-            )
-        })
-        .child(if idle && s.track_count() == 0 {
-            disabled_button(t, "play", "Play", &icons::PLAY)
-        } else {
-            // With nothing queued, Play starts the list on screen.
-            act(
-                icon_button(t, "play", play_label, play_glyph, t.text_primary),
-                State::play_pause,
-            )
-        })
-        .child(if idle {
-            disabled_button(t, "next", "Next", &icons::NEXT)
-        } else {
-            act(icon_button(t, "next", "Next", &icons::NEXT, ink), |s| {
-                s.player.next()
-            })
-        })
+        .child(needs(
+            icon_button(
+                t,
+                "previous",
+                "Previous",
+                &icons::PREVIOUS,
+                needs_song,
+                false,
+            ),
+            |s| s.player.previous(),
+        ))
+        .child(needs(
+            icon_button(t, "play", play_label, play_glyph, needs_song, true),
+            State::play_pause,
+        ))
+        .child(needs(
+            icon_button(t, "next", "Next", &icons::NEXT, needs_song, false),
+            |s| s.player.next(),
+        ))
         .child(act(
             icon_button(
                 t,
                 "repeat",
                 repeat_label,
                 repeat_glyph,
-                lit(player.queue.repeat != Repeat::Off),
+                toggle(player.queue.repeat != Repeat::Off),
+                false,
             ),
-            |s| {
-                s.player.cycle_repeat();
-            },
+            |s| s.player.cycle_repeat(),
         ));
-
-    let mut now = row()
-        .key("now-playing")
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(space::S3)
-        .center_y();
-    if let Some(song) = player.current() {
-        let duration = player.duration();
-        let at = s.scrub.map_or(player.position(), f64::from);
-        // An error is a plain sentence where the artist was.
-        let by = if player.error.is_some() {
-            "Couldn't play this song. Try again, or check your Apple Music subscription.".to_owned()
-        } else if song.album.is_empty() {
-            song.artist.clone()
-        } else {
-            format!("{} — {}", song.artist, song.album)
-        };
-        let scrubber = Slider::new("scrubber", at as f32)
-            .range(0.0..=(duration.max(1.0) as f32))
-            .knobless()
-            .keyboard_step(5.0)
-            .fill()
-            .on_change(|s: &mut State, value, done| {
-                if done {
-                    s.scrub = None;
-                    s.player.seek(f64::from(value));
-                } else {
-                    s.scrub = Some(value);
-                }
-            })
-            .build(slider_kit(look.k.dark));
-        let titles = row()
-            .w_full()
-            .gap(space::S2)
-            .child(
-                text(song.name.clone())
-                    .font(type_::BODY_STRONG)
-                    .color(t.text_primary)
-                    .truncate(),
-            )
-            .child(
-                text(by)
-                    .font(type_::BODY)
-                    .color(t.text_secondary)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
-        let times = row()
-            .w_full()
-            .gap(space::S2)
-            .center_y()
-            .child(
-                text(clock(at))
-                    .font(type_::NUMBER)
-                    .color(t.text_secondary)
-                    .w(36.0),
-            )
-            .child(el().grow(1.0).min_w(0.0).child(scrubber))
-            .child(
-                row().w(40.0).justify_end().child(
-                    text(format!("-{}", clock(duration - at)))
-                        .font(type_::NUMBER)
-                        .color(t.text_secondary),
-                ),
-            );
-        now = now
-            .child(artwork(
-                s,
-                t,
-                &song.artwork,
-                Size::Thumb,
-                BAR_ART,
-                radius::XS,
-            ))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(space::S1)
-                    .child(titles)
-                    .child(times),
-            );
-    }
     let queue = act(
-        icon_button(t, "queue-button", "Queue", &icons::QUEUE, lit(s.queue_open)),
+        icon_button(
+            t,
+            "queue-button",
+            "Playing Next",
+            &icons::QUEUE,
+            toggle(s.queue_open),
+            false,
+        ),
         |s| {
             s.queue_open = !s.queue_open;
             s.rev += 1;
@@ -1589,12 +1890,19 @@ fn transport(s: &State, look: Look) -> El {
         .w_full()
         .h(size::TRANSPORT)
         .px(space::S4)
-        .gap(space::S5)
+        .gap(space::S4)
         .center_y()
         .fill(t.bg_bar)
         .child(controls)
-        .child(now)
-        .child(queue)
+        .child(row().grow(2.2).min_w(0.0).center().child(well(s, t)))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_end()
+                .center_y()
+                .child(queue),
+        )
 }
 
 /// The queue: now playing, what the user queued, the rest of the list, then history.
@@ -1607,7 +1915,11 @@ fn queue_panel(s: &State, look: Look) -> El {
         .pt(space::S6)
         .pb(space::S2)
         .window_drag()
-        .child(text("Queue").font(type_::HEADLINE).color(t.text_primary));
+        .child(
+            text("Playing Next")
+                .font(type_::HEADLINE)
+                .color(t.text_primary),
+        );
     let panel = col()
         .key("queue")
         .w(QUEUE_W)
@@ -1727,7 +2039,8 @@ fn queue_head(t: &Theme, head: QueueHead, source: &str) -> El {
                 .key(format!("queue-clear-{head:?}"))
                 .role("button")
                 .label("Clear")
-                .font(type_::SECTION)
+                // A plain button: no background, `accent` text.
+                .font(type_::BODY_STRONG)
                 .color(t.accent)
                 .press_on_down()
                 .on_press_tx(move |s: &mut State, tx| {
@@ -1754,11 +2067,7 @@ fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::qu
         .child(
             text(song.name.clone())
                 .font(type_::BODY)
-                .color(if section.is_none() {
-                    t.accent
-                } else {
-                    t.text_primary
-                })
+                .color(t.text_primary)
                 .truncate(),
         )
         .child(
@@ -1802,7 +2111,7 @@ fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::qu
         }
     });
     let tool = |key: String, label: &str, glyph: &'static Icon| {
-        icon_button(t, &key, label, glyph, t.text_secondary).group_opacity(0.0, 1.0)
+        icon_button(t, &key, label, glyph, Btn::Normal, false).group_opacity(0.0, 1.0)
     };
     let first_queued =
         section == Section::Next && s.player.queue.next.first().is_some_and(|e| e.tag == tag);
@@ -1830,48 +2139,4 @@ fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::qu
             },
         ),
     )
-}
-
-/// The right-click menu for a song or an album.
-fn menu(s: &State, look: Look, body: El, layer: &mut Vec<El>) -> El {
-    let target = s.menu.as_ref().map(|(target, _)| target.clone());
-    let item = |title: &str, action: fn(&mut State, &Target)| {
-        let target = target.clone();
-        MenuItem::new(title.to_owned()).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
-            tx.instant();
-            s.menu = None;
-            if let Some(target) = &target {
-                action(s, target);
-            }
-        })
-    };
-    let mut menu = context_menu("song-menu", body, s.menu.as_ref().map(|(_, at)| *at))
-        .item(item("Play", State::play))
-        .item(item("Play Next", State::play_next))
-        .item(item("Add to Queue", State::play_last));
-    if let Some(Target::Track(i)) = &target
-        && let Some(song) = s.track(*i)
-    {
-        menu = menu.separator();
-        if !song.album_id.is_empty() && !matches!(s.nav, Nav::Album(_)) {
-            let id = song.album_id.clone();
-            menu = menu.item(MenuItem::new("Go to Album").on_select_tx(
-                move |s: &mut State, tx: &mut rune::Tx| {
-                    tx.instant();
-                    s.menu = None;
-                    s.go(Nav::Album(id.clone()));
-                },
-            ));
-        }
-        let artist = song.artist.clone();
-        menu = menu.item(MenuItem::new("Go to Artist").on_select_tx(
-            move |s: &mut State, tx: &mut rune::Tx| {
-                tx.instant();
-                s.menu = None;
-                s.go(Nav::Artist(artist.clone()));
-            },
-        ));
-    }
-    menu.on_close(|s: &mut State| s.menu = None)
-        .build(look.k, layer)
 }

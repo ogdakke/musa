@@ -163,6 +163,7 @@ fn main() {
         ("Songs", Nav::Songs),
         ("Albums", Nav::Albums),
         ("Artists", Nav::Artists),
+        ("All Playlists", Nav::Playlists),
         ("a playlist", playlist),
         ("an album", album),
         ("an artist", artist),

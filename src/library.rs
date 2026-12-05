@@ -30,6 +30,9 @@ pub struct Library {
     /// "track-0", "track-1" and so on, one for every row a track list can have. A list of
     /// 50,000 rows asks for every key when it changes, so the keys are made once.
     pub row_keys: Vec<String>,
+    /// A cover to stand for each artist, in step with `artists`: one of their albums'. Apple
+    /// gives library artists no picture of their own.
+    pub artist_art: Vec<String>,
 }
 
 /// What sorting and filtering compare: case folded, with a leading "The " dropped the way
@@ -151,6 +154,21 @@ impl Library {
             .unwrap_or(0)
             .max(songs.len());
         let row_keys = (0..rows).map(|i| format!("track-{i}")).collect();
+        let mut cover_of: HashMap<&str, &str> = HashMap::new();
+        for album in albums.iter().filter(|album| !album.artwork.is_empty()) {
+            cover_of
+                .entry(album.artist.as_str())
+                .or_insert(album.artwork.as_str());
+        }
+        let artist_art: Vec<String> = artists
+            .iter()
+            .map(|artist| {
+                cover_of
+                    .get(artist.name.as_str())
+                    .map(|url| (*url).to_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
         let ranks = [
             ranks(&songs, |s| sort_text(&s.name)),
             ranks(&songs, |s| {
@@ -178,6 +196,7 @@ impl Library {
             ranks,
             song_album,
             row_keys,
+            artist_art,
         }
     }
 
@@ -277,6 +296,16 @@ impl Library {
         (0..self.artists.len() as u32)
             .filter(|&i| {
                 let name = self.artists[i as usize].name.to_lowercase();
+                words.iter().all(|w| name.contains(w.as_str()))
+            })
+            .collect()
+    }
+
+    /// Playlists whose name has every word, in sidebar order.
+    pub fn filter_playlists(&self, words: &[String]) -> Vec<u32> {
+        (0..self.playlists.len() as u32)
+            .filter(|&i| {
+                let name = self.playlists[i as usize].name.to_lowercase();
                 words.iter().all(|w| name.contains(w.as_str()))
             })
             .collect()

@@ -184,9 +184,9 @@ fn a_column_heading_sorts_and_the_sort_is_remembered() {
         "Song 270",
         "newest album first, in track order, until a column is chosen"
     );
-    rt.click("sort-Song");
+    rt.click("sort-Title");
     rt.frame(1.0 / 60.0);
-    rt.click("sort-Song");
+    rt.click("sort-Title");
     rt.frame(1.0 / 60.0);
     assert_eq!(first(&rt), "Song 99", "descending by title");
     go(&mut rt, Nav::Albums);
@@ -385,8 +385,27 @@ fn a_playlist_opens_with_its_newest_song_first() {
     );
 }
 
+/// Answers the native menu that is open, by item id.
+fn pick(rt: &mut Runtime<State>, id: &str) {
+    rt.frame(1.0 / 60.0);
+    assert!(rt.popup_menu().is_some(), "a menu is open");
+    rt.resolve_popup(Some(id)).expect("the menu has that item");
+    rt.frame(1.0 / 60.0);
+}
+
+fn titles(rt: &Runtime<State>) -> Vec<String> {
+    let menu = rt.popup_menu().expect("a menu is open");
+    menu.entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some(item.title().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn the_sort_menu_orders_a_playlist_and_plays_it() {
+fn the_sort_menu_orders_a_playlist() {
     let mut rt = runtime(library());
     rt.click("playlist-p.1");
     rt.frame(1.0 / 60.0);
@@ -396,15 +415,152 @@ fn the_sort_menu_orders_a_playlist_and_plays_it() {
     );
     rt.click("sort-button");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.sort_menu.is_some());
+    assert!(
+        !titles(&rt).contains(&"Play".to_owned()),
+        "the page header has Play and Shuffle, so the menu leaves them out"
+    );
+    pick(&mut rt, "title");
+    assert_eq!(rt.state.track(0).map(|s| s.name.as_str()), Some("Song 300"));
+    rt.click("sort-button");
+    pick(&mut rt, "reverse");
+    assert_eq!(rt.state.track(0).map(|s| s.name.as_str()), Some("Song 7"));
+}
+
+#[test]
+fn a_page_header_plays_and_shuffles() {
+    let mut rt = runtime(library());
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    rt.click("page-play");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.player.playing() && !rt.state.player.queue.shuffle);
+    rt.click("page-shuffle");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.player.playing() && rt.state.player.queue.shuffle);
+}
+
+#[test]
+fn the_song_menu_is_native_and_keeps_its_shape() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    rt.click("track-2-more");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(2), "More selects its row");
+    assert_eq!(
+        titles(&rt),
+        [
+            "Play Next",
+            "Add to Queue",
+            "Add to Library",
+            "Add to Playlist…",
+            "Favorite",
+            "Go to Album",
+            "Go to Artist",
+            "Remove from Library"
+        ]
+    );
+    let menu = rt.popup_menu().unwrap();
+    assert!(
+        !menu.find("add").unwrap().is_enabled(),
+        "not built yet: disabled, not hidden"
+    );
+    let song = rt.state.track(2).unwrap().name.clone();
+    pick(&mut rt, "last");
+    assert_eq!(playing(&rt), song, "queueing into silence starts playing");
+    rt.click("track-4-more");
+    pick(&mut rt, "album");
+    assert!(matches!(rt.state.nav, Nav::Album(_)));
+    rt.click("track-0-more");
+    rt.frame(1.0 / 60.0);
+    let menu = rt.popup_menu().unwrap();
+    assert!(
+        !menu.find("album").unwrap().is_enabled(),
+        "already on the album"
+    );
+    rt.resolve_popup(None).unwrap();
+}
+
+#[test]
+fn a_click_on_the_number_column_plays() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let song = rt.state.track(3).unwrap().name.clone();
+    rt.click("track-3-play");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(playing(&rt), song);
+    assert!(rt.find("bars").is_some(), "the playing row shows the bars");
+}
+
+#[test]
+fn pins_lead_the_sidebar_and_come_from_the_menu() {
+    let mut rt = runtime(library());
+    assert!(rt.find("pin-p.1").is_none());
+    go(&mut rt, Nav::Playlists);
+    assert!(
+        rt.find("playlist-tile-p.1").is_some(),
+        "All Playlists is a grid"
+    );
+    rt.click("tile-more-p.1");
+    rt.frame(1.0 / 60.0);
+    assert!(titles(&rt).contains(&"Pin".to_owned()));
+    pick(&mut rt, "pin");
+    assert!(rt.find("pin-p.1").is_some());
     rt.update(|s, _| {
-        s.sort_menu = None;
-        s.set_sort(musa::prefs::SortKey::Title);
+        s.toggle_pin(&musa::Target::Album("l.4".into()));
+        s.toggle_pin(&musa::Target::Track(0));
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.track(0).map(|s| s.name.as_str()), Some("Song 300"));
-    rt.update(|s, _| s.play_all(true));
-    assert!(rt.state.player.queue.shuffle && rt.state.player.playing());
+    assert_eq!(rt.state.prefs.pins.len(), 2, "a song can't be pinned");
+    rt.click("pin-l.4");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Album("l.4".into()));
+    assert!(rt.find("tile-more-p.1").is_none(), "the grid is gone");
+    rt.update(|s, _| s.toggle_pin(&musa::Target::Album("l.4".into())));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("pin-l.4").is_none() && rt.find("pin-p.1").is_some());
+}
+
+#[test]
+fn arrows_walk_the_sidebar_after_a_click_in_it() {
+    let mut rt = runtime(library());
+    let key = |key| rune::KeyEvent {
+        key,
+        mods: rune::Mods::default(),
+    };
+    rt.click("nav-Albums");
+    rt.frame(1.0 / 60.0);
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Songs);
+    rt.key(key(rune::Key::Down));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Playlist("p.1".into()));
+    rt.key(key(rune::Key::Up));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Playlists);
+}
+
+#[test]
+fn the_transport_is_disabled_until_something_plays() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    rt.click("play");
+    rt.click("next");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.player.current().is_none(),
+        "disabled buttons do nothing"
+    );
+    assert!(
+        rt.find("scrubber").is_none(),
+        "an empty well has no scrubber"
+    );
+    double_click(&mut rt, "track-1");
+    assert!(rt.find("scrubber").is_some());
+    rt.click("play");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.player.playing(), "now it pauses");
 }
 
 #[test]

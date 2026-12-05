@@ -3,6 +3,7 @@
 pub mod api;
 pub mod art;
 pub mod library;
+pub mod menus;
 pub mod model;
 pub mod musickit;
 pub mod player;
@@ -16,16 +17,14 @@ pub mod view;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::{
-    App, AppHandle, AppSpec, Chrome, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, Waker,
-};
+use rune::{App, AppHandle, AppSpec, Chrome, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
 
 use art::Art;
 use library::Library;
 use model::Song;
 use musickit::AuthStatus;
 use player::Player;
-use prefs::{AlbumSort, Prefs, Sort, SortKey};
+use prefs::{AlbumSort, Pin, Prefs, Sort, SortKey};
 use queue::Section;
 
 /// Where the app stands with the user's Apple Music account.
@@ -51,6 +50,8 @@ pub enum Nav {
     Album(String),
     /// One playlist's tracks, by playlist ID.
     Playlist(String),
+    /// Every playlist, as a grid.
+    Playlists,
 }
 
 /// The tracks the main pane lists, filtered and sorted.
@@ -68,6 +69,8 @@ pub enum Target {
     Track(usize),
     /// A search result from the Apple Music catalogue.
     Catalog(usize),
+    /// A playlist, by id.
+    Playlist(String),
     /// An album, by id.
     Album(String),
 }
@@ -119,9 +122,8 @@ pub struct State {
     search_seq: Arc<std::sync::atomic::AtomicU64>,
     /// Whether the app can reach Apple Music. Off in tests and outside the bundle.
     pub online: bool,
-    pub menu: Option<(Target, PointerPress)>,
-    /// Where the sort menu beside the filter is open, if it is.
-    pub sort_menu: Option<PointerPress>,
+    /// Whether the sidebar was used last, so the arrow keys move through it.
+    pub side_active: bool,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
     /// Counts up while a song plays. The now-playing bars take their heights from it.
@@ -168,8 +170,7 @@ impl State {
             catalog_term: String::new(),
             search_seq: Arc::default(),
             online: false,
-            menu: None,
-            sort_menu: None,
+            side_active: false,
             scrub: None,
             beat: 0,
             list_active: false,
@@ -198,6 +199,7 @@ impl State {
         self.filter = TextEdit::new("");
         self.page += 1;
         self.list_active = false;
+        self.side_active = false;
         self.refresh();
     }
 
@@ -324,10 +326,11 @@ impl State {
             Nav::Artist(name) => albums(lib.albums_by(name), Some(self.prefs.album_sort)),
             _ => Vec::new(),
         };
-        self.artist_rows = if self.nav == Nav::Artists {
-            lib.filter_artists(&words)
-        } else {
-            Vec::new()
+        self.artist_rows = match self.nav {
+            Nav::Artists => lib.filter_artists(&words),
+            // The grid of playlists shares the list.
+            Nav::Playlists => lib.filter_playlists(&words),
+            _ => Vec::new(),
         };
         self.selected = None;
         self.rev += 1;
@@ -361,10 +364,16 @@ impl State {
     }
 
     /// The songs a menu or a double-click acts on.
-    fn songs_of(&self, target: &Target) -> Vec<Song> {
+    pub(crate) fn songs_of(&self, target: &Target) -> Vec<Song> {
         match target {
             Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
             Target::Catalog(i) => self.catalog.get(*i).cloned().into_iter().collect(),
+            Target::Playlist(id) => self
+                .lib
+                .playlist_tracks
+                .get(id)
+                .cloned()
+                .unwrap_or_default(),
             Target::Album(id) => self
                 .lib
                 .album_songs(id)
@@ -415,6 +424,14 @@ impl State {
             Target::Catalog(i) => self
                 .player
                 .play_list(self.catalog.clone(), *i, "Apple Music"),
+            Target::Playlist(id) => {
+                let name = self
+                    .lib
+                    .playlist(id)
+                    .map(|list| list.name.clone())
+                    .unwrap_or_default();
+                self.player.play_list(self.songs_of(target), 0, name);
+            }
             Target::Album(id) => {
                 let name = self
                     .lib
@@ -432,6 +449,68 @@ impl State {
 
     pub fn play_last(&mut self, target: &Target) {
         self.player.play_last(self.songs_of(target));
+    }
+
+    /// What pinning `target` would pin. Songs can't be pinned.
+    pub fn pin_of(target: &Target) -> Option<Pin> {
+        match target {
+            Target::Album(id) => Some(Pin::Album(id.clone())),
+            Target::Playlist(id) => Some(Pin::Playlist(id.clone())),
+            Target::Track(_) | Target::Catalog(_) => None,
+        }
+    }
+
+    pub fn is_pinned(&self, target: &Target) -> bool {
+        Self::pin_of(target).is_some_and(|pin| self.prefs.pins.contains(&pin))
+    }
+
+    /// Pins `target` to the sidebar, or unpins it.
+    pub fn toggle_pin(&mut self, target: &Target) {
+        let Some(pin) = Self::pin_of(target) else {
+            return;
+        };
+        match self.prefs.pins.iter().position(|held| *held == pin) {
+            Some(at) => drop(self.prefs.pins.remove(at)),
+            None => self.prefs.pins.push(pin),
+        }
+        self.prefs.save();
+    }
+
+    /// Every sidebar row's view, top to bottom: pins, the library, then playlists.
+    pub fn side_order(&self) -> Vec<Nav> {
+        let pins = self.prefs.pins.iter().filter_map(|pin| match pin {
+            Pin::Playlist(id) => self.lib.playlist(id).map(|_| Nav::Playlist(id.clone())),
+            Pin::Album(id) => self.lib.album(id).map(|_| Nav::Album(id.clone())),
+        });
+        let library = [
+            Nav::RecentlyAdded,
+            Nav::Artists,
+            Nav::Albums,
+            Nav::Songs,
+            Nav::Playlists,
+        ];
+        let playlists = self
+            .lib
+            .playlists
+            .iter()
+            .map(|list| Nav::Playlist(list.id.clone()));
+        pins.chain(library).chain(playlists).collect()
+    }
+
+    /// Moves the sidebar selection up or down a row and shows that view.
+    fn side_step(&mut self, by: isize) {
+        let order = self.side_order();
+        let at = order.iter().position(|nav| *nav == self.nav);
+        let to = match at {
+            Some(at) => at
+                .saturating_add_signed(by)
+                .min(order.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(nav) = order.get(to).filter(|nav| **nav != self.nav) {
+            self.go(nav.clone());
+            self.side_active = true;
+        }
     }
 
     /// The search text changed: the library answers at once, the catalogue a moment later.
@@ -603,12 +682,7 @@ const SCENES: &[Scene] = &[
         s.player.next();
         s.queue_open = true;
     }),
-    ("sort-menu", |s| {
-        if let Some(id) = s.lib.playlists.first().map(|p| p.id.clone()) {
-            s.go(Nav::Playlist(id));
-        }
-        s.sort_menu = Some(PointerPress { x: 820.0, y: 300.0 });
-    }),
+    ("playlists", |s| s.go(Nav::Playlists)),
     ("search", |s| {
         s.search = TextEdit::new("love");
         s.refresh();
@@ -641,17 +715,17 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
         Key::Command('f') => tx.focus("search", false),
         Key::Escape => {
-            if s.menu.take().is_none() && s.sort_menu.take().is_none() {
-                let searching = s.query().is_some();
-                s.search = TextEdit::new("");
-                s.filter = TextEdit::new("");
-                if searching {
-                    s.page += 1;
-                }
-                s.refresh();
-                tx.blur();
+            let searching = s.query().is_some();
+            s.search = TextEdit::new("");
+            s.filter = TextEdit::new("");
+            if searching {
+                s.page += 1;
             }
+            s.refresh();
+            tx.blur();
         }
+        Key::Down if s.side_active => s.side_step(1),
+        Key::Up if s.side_active => s.side_step(-1),
         Key::Down => s.select_by(1, tx),
         Key::Up => s.select_by(-1, tx),
         Key::Enter => match s.selected {

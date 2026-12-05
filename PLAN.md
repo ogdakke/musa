@@ -45,26 +45,44 @@ load time has no benchmark yet.
 
 Nothing new in layout. Someone coming from Apple Music should know where everything is.
 
-The Musa design system sets the look: `design/README.md` for the rules, `design/tokens.json`
-for the values. `src/theme.rs` reads its colours from that file at start-up, and a test checks
-the sizes against it. To update, copy the two files from the design system again.
+The Musa design system sets the look. `design/README.md` has the rules, `design/tokens.json`
+the values, and `design/components/` one spec per component plus `reference.css`, the
+reference stylesheet with every measure. Read the spec of a component before touching it.
+`src/theme.rs` reads its colours from the tokens file at start-up, and a test checks the sizes
+against it. To update, copy the files from the design system again.
+
+Built to the component specs: the transport bar with its now-playing well, the slider, icon
+buttons and buttons, the page header with Play and Shuffle, song rows with the number column
+and the More button, tiles with their two round buttons, round artist tiles, the sidebar with
+Pins and All Playlists, the search field with its clear button, and native menus.
 
 Not built yet from the design system:
 
+- The volume slider in the transport bar. MusicKit's player has no volume of its own.
 - Tab between the sidebar, the list and the transport bar. Rune's own Tab order applies.
-- Reduce Motion. The bars still move and late covers still fade.
+- SF Symbols in the window. Rune draws the design system's own glyphs. Menus are native and
+  do use SF Symbols.
+- The hairline under a hovered row. The row's own hairline goes, the next row's stays.
+- Add to Library, Add to Playlist, Favorite and Remove from Library. They are in the menu,
+  disabled, as the Menu spec asks for actions that don't work yet.
 
-Where the app differs on purpose:
+Where the app differs because the user asked:
 
-- Hover is instant on every row and button. The design system allows a short fade.
+- Hover is instant both ways on list rows. The design system fades it out.
+- The menu says Add to Queue where the design system says Play Last.
+- Songs and playlists open newest first, and the sort button and the filter sit above every
+  list. Song lists can sort by Artist and by Date Added from the headings.
+- Search also lists songs from the Apple Music catalogue under the library's results.
 - A selected row is red while the list is the last thing used and grey after, which stands
   in for keyboard focus.
 
-Where the app can't follow it:
+Where Apple's API changes what the app can do:
 
-- Pins. Apple's API doesn't expose them.
-- Round artist tiles. The library API gives artists a name and no picture, so Artists is a
-  list of names.
+- Pins. Apple's API doesn't expose Music's pins (`/v1/me/library/pins` answers "Unknown
+  library resource type"). Musa keeps its own: Pin in the menu of an album or a playlist puts
+  it at the top of the sidebar.
+- Artist pictures. The library API gives artists a name and no picture, so an artist's tile
+  shows the cover of one of their albums.
 - The first sync has no cache to draw, and the design system rules out loading text. The app
   draws the empty library until the sync lands, about 16 seconds for 2,750 songs.
 
@@ -95,7 +113,7 @@ lets it do more than the system queue:
 - A list gives the queue at most 1,000 songs, so starting playback costs the same in a
   library of any size.
 
-- Drag a song in Up Next to reorder it.
+- Drag a song in Playing Next to reorder it.
 - The menu says Play Next and Add to Queue.
 - A playlist opens newest first. Apple gives no date for a playlist track, but a playlist
   grows at its end, so its order is the order songs were added. Click Date Added to flip it.

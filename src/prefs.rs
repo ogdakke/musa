@@ -33,12 +33,22 @@ pub enum AlbumSort {
     Added,
 }
 
+/// Something pinned to the top of the sidebar. Apple's API doesn't share Music's pins, so
+/// Musa keeps its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pin {
+    Playlist(String),
+    Album(String),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     /// Sort of each song list, by list: "songs", "search", "album", "playlist:<id>".
     pub sorts: HashMap<String, Sort>,
     pub album_sort: AlbumSort,
+    /// In the order they were pinned.
+    pub pins: Vec<Pin>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }

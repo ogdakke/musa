@@ -16,6 +16,9 @@ Musa should be the fastest Apple Music client there is. Judge every change on th
 ## The UI is familiar
 
 Lay things out the way Apple Music does. Follow the design system in `design/README.md`.
+Every component has a spec in `design/components/`, and `reference.css` there has every
+measure. Read the spec before building or changing that component. Deviate only where the
+user said to. PLAN.md lists those places.
 Use the tokens in `src/theme.rs` for every colour, size, radius and type style. Don't write a
 literal colour in a view. No spinners or loading text.
 

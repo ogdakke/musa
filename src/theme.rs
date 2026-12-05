@@ -108,6 +108,8 @@ pub mod type_ {
     pub const SECTION: TextStyle = TextStyle::new(11.0, 600.0).lh(14.0);
     /// Set in capitals. 0.04em of tracking at 11px.
     pub const CAPTION: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).tracking(0.44);
+    /// The two times in the transport bar: `caption` with tabular figures, not in capitals.
+    pub const TIME: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).features("'tnum' 1");
     /// Durations and track numbers: tabular figures.
     pub const NUMBER: TextStyle = BODY.features("'tnum' 1");
 }
@@ -220,6 +222,14 @@ pub mod icons {
         "M4.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM9.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM14.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0z"
     );
     outline!(SORT, "M2 4h12M4 8h8M6 12h4");
+    outline!(
+        GRID,
+        "M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z"
+    );
+    outline!(
+        STAR,
+        "M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"
+    );
     outline!(QUEUE, "M2 4h12M2 8h12M2 12h8");
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");
