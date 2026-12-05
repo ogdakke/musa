@@ -24,6 +24,10 @@ pub enum Size {
     Tile,
     /// The picture across the top of an artist page.
     Hero,
+    /// The hero picture, lightly blurred. Made from the hero file once and kept on disk.
+    HeroSoft,
+    /// The hero picture, heavily blurred. Made the same way.
+    HeroBlur,
 }
 
 impl Size {
@@ -33,6 +37,19 @@ impl Size {
             Self::Thumb => 80,
             Self::Tile => 400,
             Self::Hero => 1400,
+            Self::HeroSoft => 512,
+            Self::HeroBlur => 256,
+        }
+    }
+
+    /// For a blurred copy: the Gaussian's sigma as a fraction of the picture's width. The
+    /// copies are small, so stretching them over the page costs the GPU nothing and the
+    /// blur is already in the pixels.
+    fn blur(self) -> Option<f32> {
+        match self {
+            Self::HeroSoft => Some(0.006),
+            Self::HeroBlur => Some(0.022),
+            _ => None,
         }
     }
 }
@@ -65,6 +82,8 @@ struct Job {
     key: Key,
     url: String,
     path: PathBuf,
+    /// For a blurred copy: the file it is made from, which `url` downloads, and the sigma.
+    from: Option<(PathBuf, f32)>,
 }
 
 /// Called on a worker thread once the file for `key` is on disk, or failed to get there.
@@ -85,7 +104,7 @@ struct Jobs {
 }
 
 impl Jobs {
-    fn push(&mut self, key: Key, url: String, path: PathBuf) {
+    fn push(&mut self, key: Key, url: String, path: PathBuf, from: Option<(PathBuf, f32)>) {
         let now = std::time::Instant::now();
         if self
             .last_request
@@ -99,6 +118,7 @@ impl Jobs {
             key,
             url,
             path,
+            from,
         });
     }
 
@@ -207,12 +227,21 @@ impl Art {
         if self.images.contains_key(&key) || !self.asked.borrow_mut().insert(key) {
             return;
         }
-        let path = self.dir.join(format!("{:016x}-{}", key.0, size.px()));
+        let file = |px: u32| self.dir.join(format!("{:016x}-{px}", key.0));
+        let job = match size.blur() {
+            // A blurred copy comes from the hero file, downloaded first if it isn't there.
+            Some(sigma) => (
+                artwork_url(url, Size::Hero.px()),
+                file(size.px()).with_extension("blur.png"),
+                Some((file(Size::Hero.px()), sigma)),
+            ),
+            None => (artwork_url(url, size.px()), file(size.px()), None),
+        };
         self.queue
             .jobs
             .lock()
             .unwrap()
-            .push(key, artwork_url(url, size.px()), path);
+            .push(key, job.0, job.1, job.2);
         self.queue.ready.notify_one();
     }
 
@@ -285,14 +314,38 @@ fn worker(queue: &Queue, landed: &Landed) {
             }
         };
         let cached = job.path.exists();
-        let on_disk = cached || download(&agent, &job).is_some();
+        let on_disk = cached
+            || match &job.from {
+                Some((source, sigma)) => {
+                    (source.exists() || download(&agent, &job.url, source).is_some())
+                        && blurred(source, &job.path, job.key.1.px(), *sigma).is_some()
+                }
+                None => download(&agent, &job.url, &job.path).is_some(),
+            };
         landed(job.key, on_disk.then_some(job.path), !cached);
     }
 }
 
-fn download(agent: &ureq::Agent, job: &Job) -> Option<()> {
+/// Writes a small, Gaussian-blurred copy of the picture at `source` to `path`. Runs on an
+/// artwork worker, once per picture.
+fn blurred(source: &std::path::Path, path: &std::path::Path, px: u32, sigma: f32) -> Option<()> {
+    let picture = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let small = picture.thumbnail(px, px).to_rgb8();
+    let soft = image::imageops::blur(&small, sigma * small.width() as f32);
+    let partial = path.with_extension("part");
+    soft.save_with_format(&partial, image::ImageFormat::Png)
+        .ok()?;
+    std::fs::rename(&partial, path).ok()
+}
+
+fn download(agent: &ureq::Agent, url: &str, path: &std::path::Path) -> Option<()> {
     let bytes = agent
-        .get(&job.url)
+        .get(url)
         .call()
         .ok()?
         .body_mut()
@@ -301,9 +354,9 @@ fn download(agent: &ureq::Agent, job: &Job) -> Option<()> {
         .read_to_vec()
         .ok()?;
     // Write beside the target and rename, so a half-written file is never read as artwork.
-    let partial = job.path.with_extension("part");
+    let partial = path.with_extension("part");
     std::fs::write(&partial, bytes).ok()?;
-    std::fs::rename(&partial, &job.path).ok()
+    std::fs::rename(&partial, path).ok()
 }
 
 #[cfg(test)]
@@ -320,8 +373,9 @@ mod tests {
     #[test]
     fn the_newest_screenful_loads_first_and_top_down() {
         let mut jobs = Jobs::default();
-        let push =
-            |jobs: &mut Jobs, n: u64| jobs.push((n, Size::Thumb), String::new(), PathBuf::new());
+        let push = |jobs: &mut Jobs, n: u64| {
+            jobs.push((n, Size::Thumb), String::new(), PathBuf::new(), None)
+        };
         push(&mut jobs, 1);
         push(&mut jobs, 2);
         std::thread::sleep(BATCH_GAP * 2);

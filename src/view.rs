@@ -2,6 +2,8 @@
 //! function bodies in this file patch live.
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
@@ -1561,13 +1563,19 @@ fn strip(key: String, tiles: Vec<El>) -> El {
     for tile in tiles {
         line = line.child(tile);
     }
+    // Where the shelf stands: how far it has scrolled and how far it can.
+    let at = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let seen = at.clone();
     row()
         .key(key)
         .mx(-space::S8)
         .scroll_x()
-        // A sideways scroll here moves the shelf. It doesn't go back or forward.
-        .on_wheel(|s: &mut State, _: rune::WheelEvent, _| {
-            s.swipe_block = true;
+        .on_scroll_offset(move |pos: ScrollPos| seen.set((pos.offset[0], pos.max[0])))
+        // A sideways scroll moves the shelf while it has somewhere to go. At its end the
+        // same swipe goes back or forward, as it does anywhere else on the page.
+        .on_wheel(move |s: &mut State, e: rune::WheelEvent, _| {
+            let (offset, max) = at.get();
+            s.shelf_wheel(&e, offset, max);
             false
         })
         .child(line)
@@ -1601,39 +1609,41 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
         .h(picture_h)
         .clip_rounded(0.0)
         .fill(t.bg_window);
-    if let Some(image) = s.art.get(&page.artwork, Size::Hero) {
-        let still = STILL.load(Ordering::Relaxed);
+    let still = STILL.load(Ordering::Relaxed);
+    let whole = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let layer = |size: Size| {
+        let image = s.art.get(&page.artwork, size)?;
         let opacity = if still {
             1.0
         } else {
-            s.art.opacity(&page.artwork, Size::Hero)
+            s.art.opacity(&page.artwork, size)
         };
-        let whole = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        let pass = |axis: f32| {
-            ElementShader::new(ShaderSpec::new(include_str!(
-                "shaders/progressive_blur.wgsl"
-            )))
-            .uniform_f32(axis)
-            // `blur-hero`: the largest sigma, where the blur starts and how far it ramps.
-            .uniform_f32(28.0)
-            .uniform_f32(0.30)
-            .uniform_f32(0.50)
-            .live_f32(&blur)
-        };
-        // A little blur first takes out the detail the wide taps would step over.
-        let soft = whole()
-            .pixels_fit(image.pixels(), SurfaceFit::Fill)
-            .blur(3.0);
-        picture = picture.child(
+        Some(
             whole()
-                .opacity(opacity)
-                .child(whole().pixels_fit(image.pixels(), SurfaceFit::Fill))
-                .child(
-                    whole()
-                        .shader(pass(1.0))
-                        .child(whole().shader(pass(0.0)).child(soft)),
-                ),
-        );
+                .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                .opacity(opacity),
+        )
+    };
+    // `blur-hero`: two copies of the picture, blurred once when it was downloaded, lie over
+    // the sharp one. Each shows from a point down the picture, the heavier one lower.
+    let veil = |size: Size, from: f32, to: f32| {
+        let fade = ElementShader::new(ShaderSpec::new(include_str!("shaders/fade_down.wgsl")))
+            .uniform_f32(from)
+            .uniform_f32(to)
+            .live_f32(&blur);
+        Some(whole().shader(fade).child(layer(size)?))
+    };
+    if let Some(sharp) = layer(Size::Hero) {
+        picture = picture.child(sharp);
+    }
+    for veil in [
+        veil(Size::HeroSoft, 0.22, 0.48),
+        veil(Size::HeroBlur, 0.40, 0.78),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        picture = picture.child(veil);
     }
     let picture = picture
         // The lower part darkens into the window, so the page reads over it.

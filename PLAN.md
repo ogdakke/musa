@@ -78,8 +78,10 @@ Where the app differs because the user asked:
 - The player is a liquid glass capsule floating over the bottom of the content, drawn by
   `rune-fx`'s lens through the compositor in `src/glass.rs`. The design system has a fixed
   TransportBar. The controls inside follow its spec.
-- The artist picture stays behind the page and blurs progressively: `src/shaders/
-  progressive_blur.wgsl`, two nested passes after voidmesh's wlur. Scrolling blurs all of it.
+- The artist picture stays behind the page and blurs progressively. An artwork worker makes
+  two small blurred copies once and keeps them on disk (`src/art.rs`). The page lays them
+  over the sharp picture with `src/shaders/fade_down.wgsl`, one texture read per pixel.
+  Scrolling shows all of both.
 - A top bar over the content drags the window and holds Back, Forward, the sort button and
   the filter. It is clear at rest and frosts over once the page scrolls. Column headings
   scroll with the page.

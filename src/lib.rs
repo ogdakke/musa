@@ -137,6 +137,9 @@ pub struct State {
     swipe: (f32, f32, bool),
     /// Set by a shelf under the pointer: this scroll is the shelf's, not a page swipe.
     pub swipe_block: bool,
+    /// Whether the shelf under the pointer keeps the swipe in progress. Decided once per
+    /// swipe, by its first sideways movement.
+    shelf_keeps: Option<bool>,
     pub nav: Nav,
     pub search: TextEdit,
     /// Narrows the list on screen. Cleared on leaving the view.
@@ -211,6 +214,7 @@ impl State {
             forward: Vec::new(),
             swipe: (0.0, 0.0, false),
             swipe_block: false,
+            shelf_keeps: None,
             nav: Nav::RecentlyAdded,
             search: TextEdit::new(""),
             filter: TextEdit::new(""),
@@ -279,6 +283,27 @@ impl State {
     /// A two-finger scroll over the page. A sideways swipe towards a page there is to go to
     /// draws the swipe arrow, and goes there if it is past `SWIPE_COMMIT` when the fingers
     /// lift. Says whether it took the scroll.
+    /// A scroll over a shelf that stands at `offset` of `max`. The shelf keeps the swipe if
+    /// it can scroll the way the fingers go. Runs before [`State::swipe`].
+    pub fn shelf_wheel(&mut self, e: &rune::WheelEvent, offset: f32, max: f32) {
+        if e.phase == rune::GesturePhase::Began {
+            self.shelf_keeps = None;
+        }
+        // A mouse wheel has no phases: every notch decides for itself.
+        if !e.precise {
+            self.shelf_keeps = None;
+        }
+        if self.shelf_keeps.is_none() && e.dx != 0.0 {
+            // Fingers moving right pull the shelf back towards its start.
+            self.shelf_keeps = Some(if e.dx > 0.0 {
+                offset > 1.0
+            } else {
+                offset < max - 1.0
+            });
+        }
+        self.swipe_block = self.shelf_keeps != Some(false);
+    }
+
     pub fn swipe(&mut self, e: &rune::WheelEvent) -> bool {
         use rune::GesturePhase;
         if e.phase == GesturePhase::Began {

@@ -818,6 +818,46 @@ fn a_shelf_scrolls_sideways_and_a_page_swipe_goes_back() {
 }
 
 #[test]
+fn a_shelf_at_its_start_lets_a_swipe_go_back() {
+    use rune::{GesturePhase, WheelEvent};
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    go(&mut rt, Nav::Albums);
+    let wheel = |dx: f32, phase| {
+        let mut e = WheelEvent::default();
+        (e.dx, e.precise, e.phase) = (dx, true, phase);
+        e
+    };
+    rt.update(move |s, _| {
+        // The shelf stands at its start, so fingers moving right have nothing to scroll.
+        for (dx, phase) in [
+            (40.0, GesturePhase::Began),
+            (40.0, GesturePhase::Moved),
+            (40.0, GesturePhase::Ended),
+        ] {
+            let e = wheel(dx, phase);
+            s.shelf_wheel(&e, 0.0, 800.0);
+            assert!(s.swipe(&e), "the page takes the swipe");
+        }
+    });
+    assert_eq!(rt.state.nav, Nav::Songs, "and went back");
+    go(&mut rt, Nav::Albums);
+    rt.update(move |s, _| {
+        // Scrolled along, the shelf keeps the same swipe, to its end.
+        for (dx, phase) in [
+            (40.0, GesturePhase::Began),
+            (40.0, GesturePhase::Moved),
+            (40.0, GesturePhase::Ended),
+        ] {
+            let e = wheel(dx, phase);
+            s.shelf_wheel(&e, 300.0 - dx, 800.0);
+            assert!(!s.swipe(&e), "the shelf keeps the swipe");
+        }
+    });
+    assert_eq!(rt.state.nav, Nav::Albums);
+}
+
+#[test]
 fn a_page_swipe_shows_its_arrow_and_goes_back_on_release() {
     use rune::{GesturePhase, WheelEvent};
     let mut rt = runtime(library());
