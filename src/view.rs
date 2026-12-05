@@ -353,8 +353,9 @@ fn time_cell(label: String, color: Color, style: rune::TextStyle) -> El {
 /// A column heading. A click sorts by it, a second flips it, a third restores the list's order.
 fn head_cell(s: &State, t: &Theme, label: &str, key: SortKey) -> El {
     let arrow = match s.sort() {
+        // Date Added runs newest first, so its arrows point the other way.
         Some(sort) if sort.key == key => {
-            if sort.descending {
+            if sort.descending != (key == SortKey::Added) {
                 " ↓"
             } else {
                 " ↑"
@@ -378,6 +379,30 @@ fn head_cell(s: &State, t: &Theme, label: &str, key: SortKey) -> El {
             tx.instant();
             s.sort_by(key);
         })
+}
+
+/// Width of the Date Added column.
+const ADDED_W: f32 = 84.0;
+
+/// Whether the list shows when each song was added. Playlist tracks don't say.
+fn dated(s: &State) -> bool {
+    matches!(s.tracks, crate::Tracks::Songs(_)) && !compact(s)
+}
+
+/// "2026-12-03" as "3 Dec 2026".
+fn day(iso: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = iso
+        .split('-')
+        .map(|part| part.parse::<usize>().unwrap_or(0));
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(year), Some(month @ 1..=12), Some(day)) => {
+            format!("{day} {} {year}", MONTHS[month - 1])
+        }
+        _ => String::new(),
+    }
 }
 
 fn song_head(s: &State, t: &Theme) -> El {
@@ -409,6 +434,14 @@ fn song_head(s: &State, t: &Theme) -> El {
                 .min_w(0.0)
                 .child(head_cell(s, t, "Album", SortKey::Album)),
         );
+        if dated(s) {
+            head = head.child(row().w(ADDED_W).child(head_cell(
+                s,
+                t,
+                "Date Added",
+                SortKey::Added,
+            )));
+        }
     }
     head.child(
         row()
@@ -494,6 +527,14 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
                     .grow(1.4)
                     .min_w(0.0),
             );
+        if dated(s) {
+            line = line.child(
+                text(day(s.track_added(i)))
+                    .font(type_::NUMBER)
+                    .color(secondary)
+                    .w(ADDED_W),
+            );
+        }
     }
     line.child(time_cell(
         duration(song.duration_ms),
@@ -613,7 +654,10 @@ fn track_page(s: &State, look: Look) -> El {
         .virtual_rows(
             count,
             row_height(s),
-            |_: &State, i| Cow::Owned(format!("track-{i}")),
+            |s: &State, i| match s.lib.row_keys.get(i) {
+                Some(key) => Cow::Borrowed(key.as_str()),
+                None => Cow::Owned(format!("track-{i}")),
+            },
             move |s: &State, i| match s.track(i) {
                 Some(song) => song_row(s, t, song, i),
                 None => el().h(row_height(s)),

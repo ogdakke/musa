@@ -10,6 +10,8 @@ pub enum SortKey {
     Title,
     Artist,
     Album,
+    /// When the song's album joined the library. Its natural order is newest first.
+    Added,
     Time,
 }
 
@@ -23,10 +25,11 @@ pub struct Sort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AlbumSort {
-    #[default]
     Title,
     Artist,
     Year,
+    /// Newest first. The default.
+    #[default]
     Added,
 }
 
@@ -63,14 +66,14 @@ impl Prefs {
         Self::default()
     }
 
-    /// The next sort after a click on a column: ascending, then descending, then the list's own
-    /// order again.
-    pub fn cycle(&mut self, list: &str, key: SortKey) {
-        match self.sorts.get(list).copied() {
+    /// The next sort after a click on a column: its natural order, then reversed, then the
+    /// list's own order again. `current` is how the list is sorted now, saved or by default.
+    pub fn cycle(&mut self, list: &str, key: SortKey, current: Option<Sort>) {
+        match current {
             Some(Sort {
-                key: current,
+                key: now,
                 descending: false,
-            }) if current == key => {
+            }) if now == key => {
                 self.sorts.insert(
                     list.to_owned(),
                     Sort {
@@ -80,9 +83,9 @@ impl Prefs {
                 );
             }
             Some(Sort {
-                key: current,
+                key: now,
                 descending: true,
-            }) if current == key => {
+            }) if now == key => {
                 self.sorts.remove(list);
             }
             _ => {
@@ -124,7 +127,11 @@ mod tests {
     #[test]
     fn a_column_cycles_up_down_and_back_to_the_lists_own_order() {
         let mut prefs = Prefs::in_memory();
-        prefs.cycle("songs", SortKey::Artist);
+        let click = |prefs: &mut Prefs, key| {
+            let current = prefs.sorts.get("songs").copied();
+            prefs.cycle("songs", key, current);
+        };
+        click(&mut prefs, SortKey::Artist);
         assert_eq!(
             prefs.sorts["songs"],
             Sort {
@@ -132,7 +139,7 @@ mod tests {
                 descending: false
             }
         );
-        prefs.cycle("songs", SortKey::Artist);
+        click(&mut prefs, SortKey::Artist);
         assert_eq!(
             prefs.sorts["songs"],
             Sort {
@@ -140,10 +147,10 @@ mod tests {
                 descending: true
             }
         );
-        prefs.cycle("songs", SortKey::Artist);
+        click(&mut prefs, SortKey::Artist);
         assert!(!prefs.sorts.contains_key("songs"));
-        prefs.cycle("songs", SortKey::Artist);
-        prefs.cycle("songs", SortKey::Time);
+        click(&mut prefs, SortKey::Artist);
+        click(&mut prefs, SortKey::Time);
         assert_eq!(
             prefs.sorts["songs"],
             Sort {
@@ -156,7 +163,7 @@ mod tests {
     #[test]
     fn prefs_survive_a_round_trip_through_json() {
         let mut prefs = Prefs::in_memory();
-        prefs.cycle("playlist:p.1", SortKey::Album);
+        prefs.cycle("playlist:p.1", SortKey::Album, None);
         prefs.album_sort = AlbumSort::Year;
         let read: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(read, prefs);

@@ -23,7 +23,13 @@ pub struct Library {
     pub recent_albums: Vec<u32>,
     /// Each song's place when the library is sorted by title, artist and album. Sorting any
     /// list of songs is then a sort of small integers.
-    ranks: [Vec<u32>; 3],
+    ranks: [Vec<u32>; 4],
+    /// Each song's album as an index into `albums`, or `u32::MAX`. Apple gives a date added
+    /// for albums only, so a song takes its album's.
+    song_album: Vec<u32>,
+    /// "track-0", "track-1" and so on, one for every row a track list can have. A list of
+    /// 50,000 rows asks for every key when it changes, so the keys are made once.
+    pub row_keys: Vec<String>,
 }
 
 /// What sorting and filtering compare: case folded, with a leading "The " dropped the way
@@ -71,6 +77,8 @@ pub fn sort_tracks(order: &mut [u32], songs: &[Song], sort: Sort) {
         SortKey::Title => order.sort_by_cached_key(|&i| sort_text(&song(i).name)),
         SortKey::Artist => order.sort_by_cached_key(|&i| sort_text(&song(i).artist)),
         SortKey::Album => order.sort_by_cached_key(|&i| sort_text(&song(i).album)),
+        // Playlist tracks carry no date added.
+        SortKey::Added => {}
         SortKey::Time => order.sort_by_key(|&i| song(i).duration_ms),
     }
     if sort.descending {
@@ -108,6 +116,40 @@ impl Library {
                 .date_added
                 .cmp(&albums[a as usize].date_added)
         });
+        let album_at: HashMap<&str, u32> = albums
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.as_str(), i as u32))
+            .collect();
+        let song_album: Vec<u32> = songs
+            .iter()
+            .map(|s| {
+                album_at
+                    .get(s.album_id.as_str())
+                    .copied()
+                    .unwrap_or(u32::MAX)
+            })
+            .collect();
+        // Newest album first, then the album's songs in track order. Dates are ISO text, so
+        // flipping every byte sorts them newest first.
+        let added = |s: &Song| {
+            let date = album_at
+                .get(s.album_id.as_str())
+                .map_or("", |&a| albums[a as usize].date_added.as_str());
+            let newest_first: String = date.bytes().map(|b| (255 - b) as char).collect();
+            format!(
+                "{newest_first:\u{ff}<24}\n{}\n{:02}{:04}",
+                s.album_id, s.disc_no, s.track_no
+            )
+        };
+        let by_added = ranks(&songs, added);
+        let rows = playlist_tracks
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(songs.len());
+        let row_keys = (0..rows).map(|i| format!("track-{i}")).collect();
         let ranks = [
             ranks(&songs, |s| sort_text(&s.name)),
             ranks(&songs, |s| {
@@ -121,6 +163,7 @@ impl Library {
             ranks(&songs, |s| {
                 format!("{}\n{:02}{:04}", sort_text(&s.album), s.disc_no, s.track_no)
             }),
+            by_added,
         ];
         Self {
             songs,
@@ -132,6 +175,8 @@ impl Library {
             album_songs,
             recent_albums,
             ranks,
+            song_album,
+            row_keys,
         }
     }
 
@@ -163,6 +208,7 @@ impl Library {
             SortKey::Title => self.by_rank(indices, &self.ranks[0]),
             SortKey::Artist => self.by_rank(indices, &self.ranks[1]),
             SortKey::Album => self.by_rank(indices, &self.ranks[2]),
+            SortKey::Added => self.by_rank(indices, &self.ranks[3]),
             // Ties in length fall back to title order.
             SortKey::Time => indices.sort_unstable_by_key(|&i| {
                 (u64::from(self.songs[i as usize].duration_ms) << 32)
@@ -233,6 +279,14 @@ impl Library {
                 words.iter().all(|w| name.contains(w.as_str()))
             })
             .collect()
+    }
+
+    /// The day song `i` of the library was added, as `YYYY-MM-DD`, or empty.
+    pub fn song_added(&self, i: u32) -> &str {
+        let album = self.song_album.get(i as usize).copied().unwrap_or(u32::MAX);
+        self.albums
+            .get(album as usize)
+            .map_or("", |a| a.date_added.get(..10).unwrap_or(&a.date_added))
     }
 
     pub fn album_songs(&self, album_id: &str) -> &[u32] {

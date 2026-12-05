@@ -96,9 +96,10 @@ fn songs_mount_only_what_fits() {
 fn clicking_an_album_opens_its_tracks() {
     let mut rt = runtime(library());
     go(&mut rt, Nav::Albums);
-    rt.click("album-l.0");
+    // Albums open newest first: Album 27 was added on the 28th.
+    rt.click("album-l.27");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.nav, Nav::Album("l.0".into()));
+    assert_eq!(rt.state.nav, Nav::Album("l.27".into()));
     assert_eq!(rt.state.track_count(), 10);
     assert!(rt.find("page-header").is_some());
 }
@@ -177,7 +178,11 @@ fn a_column_heading_sorts_and_the_sort_is_remembered() {
             .map(|s| s.name.clone())
             .unwrap_or_default()
     };
-    assert_eq!(first(&rt), "Song 0");
+    assert_eq!(
+        first(&rt),
+        "Song 270",
+        "newest album first, in track order, until a column is chosen"
+    );
     rt.click("sort-Song");
     rt.frame(1.0 / 60.0);
     rt.click("sort-Song");

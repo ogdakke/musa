@@ -6,6 +6,7 @@ pub mod library;
 pub mod model;
 pub mod musickit;
 pub mod prefs;
+pub mod queue;
 pub mod store;
 pub mod sync;
 pub mod theme;
@@ -137,13 +138,23 @@ impl State {
 
     /// How the track list on screen is sorted, if it isn't in its own order.
     pub fn sort(&self) -> Option<Sort> {
-        self.prefs.sorts.get(&self.list_key()).copied()
+        let list = self.list_key();
+        let newest_first = Sort {
+            key: SortKey::Added,
+            descending: false,
+        };
+        self.prefs
+            .sorts
+            .get(&list)
+            .copied()
+            .or((list == "songs").then_some(newest_first))
     }
 
     /// A click on a column heading: sorts by it, flips it, then goes back to the list's order.
     pub fn sort_by(&mut self, key: SortKey) {
         let list = self.list_key();
-        self.prefs.cycle(&list, key);
+        let current = self.sort();
+        self.prefs.cycle(&list, key, current);
         self.prefs.save();
         self.refresh();
     }
@@ -209,6 +220,14 @@ impl State {
         match &self.tracks {
             Tracks::Songs(indices) => indices.len(),
             Tracks::Playlist { order, .. } => order.len(),
+        }
+    }
+
+    /// The day track `i` on screen was added. Empty for playlist tracks.
+    pub fn track_added(&self, i: usize) -> &str {
+        match &self.tracks {
+            Tracks::Songs(indices) => indices.get(i).map_or("", |&song| self.lib.song_added(song)),
+            Tracks::Playlist { .. } => "",
         }
     }
 
