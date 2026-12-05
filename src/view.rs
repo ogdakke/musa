@@ -1565,6 +1565,10 @@ fn tally_of(t: &Theme, n: usize, noun: &str) -> El {
 fn album_grid(s: &State, look: Look, content_w: f32) -> El {
     let left = if s.nav == Nav::RecentlyAdded {
         tally_of(look.t, s.grid.len(), "album")
+    } else if s.grid.is_empty() && matches!(s.nav, Nav::Artist(_)) {
+        // An artist with nothing in the library, whose page is still on its way: the name
+        // alone, with no sorts over an empty grid.
+        el()
     } else {
         album_sorts(s, look.t)
     };

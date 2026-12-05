@@ -484,6 +484,10 @@ impl State {
         let handle = self.handle.clone();
         let _ = rune::task::spawn("artist", move || {
             let Ok(page) = catalog_client().artist_page(&name, library_id.as_deref()) else {
+                // Opening the artist again asks again.
+                handle.update(move |s, _| {
+                    s.artist_asked.remove(&name);
+                });
                 return;
             };
             artists::store(
