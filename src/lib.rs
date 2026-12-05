@@ -622,6 +622,16 @@ impl State {
         }
     }
 
+    /// Keeps an artist page from Apple Music. When the page is on screen its top songs stay
+    /// in the order they were drawn, and new ones come after them.
+    fn take_artist(&mut self, name: &str, mut page: artists::Page) {
+        let on_screen = matches!(&self.nav, Nav::Artist(n) | Nav::ArtistTop(n) if n == name);
+        if let Some(old) = self.artists.get(name).filter(|_| on_screen) {
+            page.top = artists::keep_order(&old.top, page.top);
+        }
+        self.artists.insert(name, page);
+    }
+
     /// Asks Apple Music for the artist on screen, unless the page is here already. Until it
     /// arrives the page shows the library's albums by the artist.
     fn want_artist(&mut self) {
@@ -658,7 +668,7 @@ impl State {
                 &[(name.clone(), page.clone())],
             );
             handle.update(move |s, _| {
-                s.artists.insert(&name, page);
+                s.take_artist(&name, page);
                 if s.nav == Nav::Artist(name) {
                     s.want_artist();
                     s.rev += 1;
@@ -694,7 +704,7 @@ impl State {
                 &[(name.clone(), page.clone())],
             );
             handle.update(move |s, _| {
-                s.artists.insert(&name, page);
+                s.take_artist(&name, page);
                 if s.nav == Nav::ArtistTop(name) {
                     s.refresh();
                 }
@@ -1799,7 +1809,7 @@ fn fill_artists(handle: &AppHandle<State>, client: &api::Client) {
             artists::store(&path, &fetched);
             handle.update(move |s, _| {
                 for (name, page) in fetched {
-                    s.artists.insert(&name, page);
+                    s.take_artist(&name, page);
                 }
                 s.want_artist();
                 s.rev += 1;
