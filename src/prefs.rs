@@ -1,4 +1,5 @@
-//! What Musa remembers between launches: how each list is sorted. One small JSON file.
+//! What Musa remembers between launches: how each list is sorted, what is pinned, and the page
+//! that was open. One small JSON file.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,6 +52,12 @@ pub struct Prefs {
     pub pins: Vec<Pin>,
     /// The list playback last started from, for "Show in". None after playing from search.
     pub playing_from: Option<crate::Nav>,
+    /// The page on screen when Musa last ran. Launch reopens it.
+    pub page: Option<crate::Nav>,
+    /// How far down that page was scrolled, in points. Written on quit.
+    pub page_scroll: f32,
+    /// Whether the Playing Next panel showed.
+    pub queue_open: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -76,6 +83,18 @@ impl Prefs {
     /// Prefs that are never written, for tests.
     pub fn in_memory() -> Self {
         Self::default()
+    }
+
+    /// These prefs, never written and opening on the default page. For screenshots, which
+    /// must neither start where the user left off nor change where they did.
+    pub fn detached(self) -> Self {
+        Self {
+            path: None,
+            page: None,
+            page_scroll: 0.0,
+            queue_open: false,
+            ..self
+        }
     }
 
     /// The next sort after a click on a column: its natural order, then reversed, then the
@@ -114,21 +133,35 @@ impl Prefs {
 
     /// Writes the file on a task thread. The UI thread never touches the disk.
     pub fn save(&self) {
-        let Some(path) = self.path.clone() else {
+        let Some((path, json)) = self.encoded() else {
             return;
         };
-        let Ok(json) = serde_json::to_vec_pretty(self) else {
-            return;
-        };
-        let _ = rune::task::spawn("prefs", move || {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let partial = path.with_extension("part");
-            if std::fs::write(&partial, json).is_ok() {
-                let _ = std::fs::rename(&partial, &path);
-            }
-        });
+        let _ = rune::task::spawn("prefs", move || write(&path, &json, "part"));
+    }
+
+    /// Writes the file before returning. Only for quitting, when a task may not get to run.
+    pub fn save_now(&self) {
+        if let Some((path, json)) = self.encoded() {
+            write(&path, &json, "quit.part");
+        }
+    }
+
+    fn encoded(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let path = self.path.clone()?;
+        let json = serde_json::to_vec_pretty(self).ok()?;
+        Some((path, json))
+    }
+}
+
+/// Writes `json` beside `path` and moves it into place, so a crash never leaves half a file.
+/// `partial` is the extension of the file written first.
+fn write(path: &std::path::Path, json: &[u8], partial: &str) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let partial = path.with_extension(partial);
+    if std::fs::write(&partial, json).is_ok() {
+        let _ = std::fs::rename(&partial, path);
     }
 }
 
@@ -177,7 +210,31 @@ mod tests {
         let mut prefs = Prefs::in_memory();
         prefs.cycle("playlist:p.1", SortKey::Album, None);
         prefs.album_sort = AlbumSort::Year;
+        prefs.page = Some(crate::Nav::Playlist("p.1".into()));
+        prefs.page_scroll = 320.0;
+        prefs.queue_open = true;
         let read: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(read, prefs);
+    }
+
+    #[test]
+    fn prefs_from_before_pages_were_kept_still_load() {
+        let read: Prefs = serde_json::from_str(r#"{"album_sort":"Year"}"#).unwrap();
+        assert_eq!(read.album_sort, AlbumSort::Year);
+        assert_eq!(read.page, None);
+        assert!(!read.queue_open);
+    }
+
+    #[test]
+    fn detached_prefs_keep_sorts_but_open_on_the_default_page() {
+        let mut prefs = Prefs::load(PathBuf::from("/nonexistent/prefs.json"));
+        prefs.cycle("songs", SortKey::Artist, None);
+        prefs.page = Some(crate::Nav::Albums);
+        prefs.queue_open = true;
+        let detached = prefs.detached();
+        assert!(detached.sorts.contains_key("songs"));
+        assert_eq!(detached.page, None);
+        assert!(!detached.queue_open);
+        assert_eq!(detached.path, None);
     }
 }
