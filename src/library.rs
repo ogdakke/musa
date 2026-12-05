@@ -63,26 +63,55 @@ fn day_of(iso: &str) -> &str {
 
 /// The day each song was added, for songs in the order they were added, newest first.
 ///
-/// Apple gives the order but no dates. A song Musa saw arrive has the time it was first seen.
-/// For one that was there before, the best known is its album's date: the album was added with
-/// its first song, so no song of it is older. Either way a song is no older than one added
-/// before it, so the dates never go back in time down the list.
+/// Apple gives that order but no dates. A song Musa saw arrive has the time it was first seen;
+/// any other has only its album's date, which is usually right and sometimes not: Apple moves
+/// some albums' dates when a song is added to them and leaves others. So the order is the
+/// truth and the dates are hints. The most songs whose hints agree with the order, never going
+/// back in time down the list, keep them. Every other song takes the date of the nearest of
+/// those added before it, the earliest it can have been added.
 pub fn added_days<'a>(
     songs: &'a [Song],
     seen: &'a [String],
     album_added: impl Fn(&'a Song) -> &'a str,
 ) -> Vec<String> {
-    let mut days = vec![String::new(); songs.len()];
-    let mut floor = "";
-    for i in (0..songs.len()).rev() {
-        let own = match seen.get(i).map(String::as_str) {
-            Some(at) if !at.is_empty() => at,
-            _ => album_added(&songs[i]),
-        };
-        if own > floor {
-            floor = own;
+    let hint = |i: usize| match seen.get(i).map(String::as_str) {
+        Some(at) if !at.is_empty() => at,
+        _ => album_added(&songs[i]),
+    };
+    // Oldest first, the songs with a hint: the longest run whose hints never decrease.
+    let known: Vec<usize> = (0..songs.len())
+        .rev()
+        .filter(|&i| !hint(i).is_empty())
+        .collect();
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = vec![None; known.len()];
+    for (k, &i) in known.iter().enumerate() {
+        let at = tails.partition_point(|&t| hint(known[t]) <= hint(i));
+        before[k] = at.checked_sub(1).map(|p| tails[p]);
+        if at == tails.len() {
+            tails.push(k);
+        } else {
+            tails[at] = k;
         }
-        days[i] = day_of(floor).to_owned();
+    }
+    let mut trusted = vec![false; songs.len()];
+    let mut k = tails.last().copied();
+    while let Some(at) = k {
+        trusted[known[at]] = true;
+        k = before[at];
+    }
+    // From the oldest up, each song takes its own date if trusted, else the last trusted one.
+    // Songs older than every trusted date take the oldest of them.
+    let mut days = vec![String::new(); songs.len()];
+    let mut floor = known
+        .iter()
+        .find(|&&i| trusted[i])
+        .map_or("", |&i| day_of(hint(i)));
+    for i in (0..songs.len()).rev() {
+        if trusted[i] {
+            floor = day_of(hint(i));
+        }
+        days[i] = floor.to_owned();
     }
     days
 }
@@ -385,18 +414,29 @@ impl Library {
 mod tests {
     use super::*;
 
+    /// Songs newest first, each on its own album dated `date`, with album `"same"` shared.
+    fn dated(albums: &[(&str, &str)]) -> (Vec<Song>, HashMap<String, String>) {
+        let songs = albums
+            .iter()
+            .enumerate()
+            .map(|(i, (album, _))| song(&format!("s{i}"), "x", album, 1))
+            .collect();
+        let dates = albums
+            .iter()
+            .map(|(album, date)| ((*album).to_owned(), (*date).to_owned()))
+            .collect();
+        (songs, dates)
+    }
+
     #[test]
     fn a_song_added_to_an_old_album_is_dated_by_when_it_came_not_by_its_album() {
         // Newest first, as Apple orders them. "late" joined album A long after "early" did.
-        let songs = vec![
-            song("late", "x", "A", 2),
-            song("other", "x", "B", 1),
-            song("early", "x", "A", 1),
-        ];
-        let album = |s: &Song| match s.album_id.as_str() {
-            "A" => "2025-01-01T00:00:00Z",
-            _ => "2026-03-01T00:00:00Z",
-        };
+        let (songs, dates) = dated(&[
+            ("A", "2025-01-01"),
+            ("B", "2026-03-01"),
+            ("A", "2025-01-01"),
+        ]);
+        let album = |s: &Song| dates[&s.album_id].as_str();
         // Musa saw "late" arrive; the others were there before it kept track.
         let seen = vec![
             "2026-12-05T18:00:00Z".to_owned(),
@@ -407,12 +447,42 @@ mod tests {
             added_days(&songs, &seen, album),
             ["2026-12-05", "2026-03-01", "2025-01-01"]
         );
-        // Not seen arriving either: no older than the song added before it.
-        let unknown = vec![String::new(); 3];
+    }
+
+    #[test]
+    fn an_album_date_out_of_step_with_the_order_is_not_believed() {
+        // Apple kept AM's old date when a song of it was added in August.
+        let (songs, dates) = dated(&[
+            ("X", "2026-08-20"),
+            ("AM", "2025-08-31"),
+            ("Y", "2026-08-03"),
+            ("Z", "2026-07-28"),
+        ]);
+        let album = |s: &Song| dates[&s.album_id].as_str();
         assert_eq!(
-            added_days(&songs, &unknown, album),
-            ["2026-03-01", "2026-03-01", "2025-01-01"],
-            "never back in time down the list"
+            added_days(&songs, &[], album),
+            ["2026-08-20", "2026-08-03", "2026-08-03", "2026-07-28"],
+            "no earlier than the song added before it"
+        );
+        // Apple moved an album's date to today when another song of it was added, so its
+        // October song looks new.
+        let (songs, dates) = dated(&[
+            ("GGGB", "2026-12-05"),
+            ("V", "2026-11-28"),
+            ("W", "2026-11-11"),
+            ("GGGB", "2026-12-05"),
+            ("Q", "2026-10-29"),
+        ]);
+        let album = |s: &Song| dates[&s.album_id].as_str();
+        assert_eq!(
+            added_days(&songs, &[], album),
+            [
+                "2026-12-05",
+                "2026-11-28",
+                "2026-11-11",
+                "2026-10-29",
+                "2026-10-29"
+            ]
         );
     }
 
