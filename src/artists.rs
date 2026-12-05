@@ -141,9 +141,52 @@ pub fn store(path: &Path, entries: &[(String, Page)]) {
     artists.save(path);
 }
 
+/// The top songs on screen, kept in the order they were drawn. A longer list, all of them
+/// after the artist page's ten, adds its other songs after them. Apple's ranking moves from
+/// one fetch to the next, and a list shouldn't reshuffle under the pointer. Apple's order
+/// shows the next time Musa opens.
+pub fn keep_order(shown: &[Song], fresh: Vec<Song>) -> Vec<Song> {
+    if fresh.len() <= shown.len() {
+        return shown.to_vec();
+    }
+    let id = |song: &Song| {
+        if song.catalog_id.is_empty() {
+            song.id.clone()
+        } else {
+            song.catalog_id.clone()
+        }
+    };
+    let seen: std::collections::HashSet<String> = shown.iter().map(id).collect();
+    let mut top = shown.to_vec();
+    top.extend(fresh.into_iter().filter(|song| !seen.contains(&id(song))));
+    top
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn song(id: &str) -> Song {
+        Song {
+            id: id.into(),
+            catalog_id: id.into(),
+            ..Song::default()
+        }
+    }
+
+    #[test]
+    fn top_songs_on_screen_keep_their_order() {
+        let shown = [song("a"), song("b"), song("c")];
+        let fresh = vec![song("c"), song("d"), song("a"), song("b"), song("e")];
+        let ids: Vec<String> = keep_order(&shown, fresh)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["a", "b", "c", "d", "e"]);
+        // A refetch of the same length changes nothing on screen.
+        let same = keep_order(&shown, vec![song("c"), song("x"), song("a")]);
+        assert_eq!(same, shown);
+    }
 
     #[test]
     fn an_artist_is_found_whatever_the_case_of_the_name() {
