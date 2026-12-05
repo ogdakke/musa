@@ -34,16 +34,26 @@ time". I'm not copying that, and rune has no webview anyway.
 
 ### What the spike showed
 
-Verified on macOS 27.3, Xcode 27.2:
+Verified on macOS 27.3, Xcode 27.2, with a cargo-built bundle signed with an Apple Development
+identity and no provisioning profile:
 
 - The Swift shim builds as a static library from `build.rs` and links into the cargo binary.
-- Async MusicKit calls return across the C boundary. `--auth-check` reads `NotDetermined`.
-- The developer token request fails with `.permissionDenied`, both as a bare binary and in a
-  bundle signed with an unregistered bundle ID.
+- `--auth-request` shows the consent dialog, then returns both tokens.
+- `GET /v1/me/storefront` over plain HTTP from Rust returns 200 with those tokens.
 
-Not verified yet: that a cargo-built bundle with a registered App ID gets tokens. Apple doesn't
-document whether this works outside an Xcode-built app, and it's the biggest risk in the plan.
-Milestone 0 settles it.
+So a cargo-built app gets tokens. No Xcode project needed.
+
+Things that cost time:
+
+- A new App ID takes a few minutes to reach Apple's token service. Until then the developer
+  token request fails, and the system log says the bundle ID "was likely not registered as a
+  valid client identifier". The first API call with a fresh token also returned 401 once.
+- Before consent, the developer token request fails with `.permissionDenied`. Ask for consent
+  first.
+- MusicKit shows the dialog from the main thread. A command-line mode that blocks the main
+  thread hangs, so `--auth-request` runs the main run loop.
+- Launch the bundle with `open`. Run from a shell, the inner binary's consent request is
+  attributed to the terminal.
 
 ## Playback
 
@@ -102,10 +112,9 @@ scripts/bundle   builds and signs target/Musa.app
 
 ## Milestones
 
-0. **Prove sign-in.** Register the App ID, run `--auth-request` in the signed bundle, get both
-   tokens and one successful `GET /v1/me/storefront`. If a cargo-built bundle can't get tokens,
-   try a provisioning profile, then fall back to signing our own developer token with a
-   MusicKit key and getting the user token from `SKCloudServiceController`.
+0. **Prove sign-in.** Done. If the system-issued tokens ever stop working, the fallback is
+   signing our own developer token with a MusicKit key and getting the user token from
+   `SKCloudServiceController`.
 1. **Library, read only.** API client, SQLite sync, sidebar, songs table, albums grid with
    artwork, album and playlist pages, local search.
 2. **Playback.** Player shim, queue, transport bar, Now Playing, media keys, play from any list.

@@ -56,7 +56,6 @@ impl AuthStatus {
 /// The developer token and Music User Token the Apple Music API wants on every request.
 #[derive(Clone)]
 pub struct Tokens {
-    #[allow(dead_code, reason = "read by the API client, milestone 1")]
     pub developer: String,
     pub user: String,
 }

@@ -66,11 +66,33 @@ fn auth_cli(request: bool) {
     if request {
         println!("after request: {:?}", musickit::request_authorization());
         match musickit::tokens(false) {
-            Ok(tokens) => println!("user token: ok ({} chars)", tokens.user.len()),
-            Err(err) => println!("user token: FAILED: {err}"),
+            Ok(tokens) => {
+                println!("user token: ok ({} chars)", tokens.user.len());
+                match storefront(&tokens) {
+                    Ok((status, body)) => println!("GET /v1/me/storefront: {status} {body}"),
+                    Err(err) => println!("GET /v1/me/storefront: FAILED: {err}"),
+                }
+            }
+            Err(err) => println!("tokens: FAILED: {err}"),
         }
         println!("can play catalog: {:?}", musickit::can_play_catalog());
     }
+}
+
+/// The account's storefront: HTTP status and raw body. The smallest request that needs both
+/// tokens.
+fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
+    let mut response = ureq::get("https://api.music.apple.com/v1/me/storefront")
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Authorization", format!("Bearer {}", tokens.developer))
+        .header("Music-User-Token", &tokens.user)
+        .call()?;
+    Ok((
+        response.status().as_u16(),
+        response.body_mut().read_to_string()?,
+    ))
 }
 
 fn main() {

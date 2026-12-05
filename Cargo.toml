@@ -8,6 +8,7 @@ hot = ["rune/hot"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "73a256ae2451b00ac19ce996b1c0758bdcde138a" }
+ureq = "3.6.0"
 
 # Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
 [patch.crates-io]
