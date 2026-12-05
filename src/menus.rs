@@ -37,9 +37,20 @@ pub fn open_account(s: &State, tx: &mut Tx) {
                 .symbol("gearshape")
                 .key_equivalent("cmd+comma".parse().expect("a shortcut")),
         );
+    // Last, as what removes always is. It asks first.
+    let menu = if connected {
+        menu.separator().item(
+            PopupItem::new("disconnect", "Disconnect…")
+                .symbol("rectangle.portrait.and.arrow.right")
+                .enabled(s.can_disconnect()),
+        )
+    } else {
+        menu
+    };
     tx.popup_menu(menu, "account-button", |s: &mut State, picked, tx| {
         tx.instant();
         match picked {
+            Some("disconnect") => s.disconnect(),
             Some("connect") => s.connect(),
             Some("sync") => s.sync_now(),
             Some("settings") => s.open_settings(tx),

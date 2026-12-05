@@ -1,5 +1,6 @@
 //! Musa, a native Apple Music client. See PLAN.md.
 
+pub mod account;
 pub mod albums;
 pub mod api;
 pub mod art;
@@ -275,7 +276,7 @@ impl State {
             artists,
         } = boot;
         let account = match auth {
-            AuthStatus::Authorized => Account::Connected,
+            AuthStatus::Authorized if !prefs.disconnected => Account::Connected,
             status => Account::Disconnected(status),
         };
         let mut state = Self {
@@ -1484,6 +1485,10 @@ impl State {
         }
         self.account = Account::Connecting;
         self.sync_error = None;
+        if self.prefs.disconnected {
+            self.prefs.disconnected = false;
+            self.prefs.save();
+        }
         let handle = self.handle.clone();
         let spawned = rune::task::spawn("connect", move || {
             let account = match musickit::request_authorization() {
@@ -1494,6 +1499,7 @@ impl State {
             let connected = account == Account::Connected;
             handle.update(move |s, _| s.account = account);
             if connected {
+                account::refresh(handle.clone());
                 start_sync(handle);
             }
         });
@@ -1720,7 +1726,12 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
     let mut store = store::Store::open(&sync::cache_path())?;
     let publish = |store: &store::Store| -> Result<(), sync::SyncError> {
         let lib = sync::load_library(store)?;
-        handle.update(move |s, _| s.set_library(lib));
+        // A sync that was running when the user disconnected lands nothing.
+        handle.update(move |s, _| {
+            if s.account == Account::Connected {
+                s.set_library(lib);
+            }
+        });
         Ok(())
     };
     sync::sync_library(&client, &mut store)?;
@@ -1735,6 +1746,9 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
     if let Ok(fresh) = home::refresh(&client, home::Home::load(&path)) {
         fresh.save(&path);
         handle.update(move |s, _| {
+            if s.account != Account::Connected {
+                return;
+            }
             s.home = fresh;
             if matches!(s.nav, Nav::Remote(_)) {
                 s.refresh();

@@ -2,7 +2,10 @@
 //! shares the app's state, so what it shows is always current and what it changes shows at
 //! once in the main window.
 
-use rune::{Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, col, el, icon, row, text};
+use rune::{
+    Chrome, Cx, El, PopupItem, PopupMenu, SharedWindowSpec, Tx, WindowOptions, col, el, icon, row,
+    text,
+};
 
 use crate::prefs::Appearance;
 use crate::theme::{Theme, icons, radius, size, space, type_};
@@ -44,7 +47,20 @@ impl State {
             window.focus();
             return;
         }
-        let spec = SharedWindowSpec::new("settings", "Settings", (WIDTH, 300.0), view)
+        // A plain titled window, as every Mac app's Settings: the title in the titlebar, the
+        // content under it, a fixed size that fits the content.
+        let chrome = Chrome {
+            full_size_content: false,
+            traffic_lights: None,
+            drag_regions: false,
+        };
+        let options = WindowOptions {
+            resizable: false,
+            ..WindowOptions::default()
+        };
+        let spec = SharedWindowSpec::new("settings", "Settings", (WIDTH, 360.0), view)
+            .chrome(chrome)
+            .options(options)
             .fit_content_height()
             .centered()
             .keep_running();
@@ -176,24 +192,47 @@ fn popup_button(t: &Theme, key: &'static str, label: &str) -> El {
         .child(icon(&icons::CHOOSE, size::ICON).color(t.text_secondary))
 }
 
-fn account_line(s: &State, t: &Theme) -> El {
-    let status = match &s.account {
-        Account::Connected => "Connected",
-        Account::Connecting => "Connecting",
-        Account::Disconnected(_) | Account::Failed(_) => "Not Connected",
-    };
-    let mut right = row()
-        .gap(space::S3)
-        .center_y()
-        .child(value(t, status.to_owned()));
-    if matches!(s.account, Account::Disconnected(_) | Account::Failed(_)) {
-        right = right.child(
-            button(t, "settings-connect", "Connect", None, false).on_press(|s: &mut State| {
+/// The account, at the top: the avatar, "Apple Music", where it is or that it isn't
+/// connected, and the button that connects or disconnects.
+fn account_card(s: &State, t: &Theme) -> El {
+    let action = match &s.account {
+        Account::Connected if s.can_disconnect() => {
+            button(t, "disconnect", "Disconnect…", None, false)
+                .on_press(|s: &mut State| s.disconnect())
+        }
+        Account::Connected | Account::Connecting => disabled_button(t, "disconnect", "Disconnect…"),
+        Account::Disconnected(_) | Account::Failed(_) => {
+            button(t, "settings-connect", "Connect", None, true).on_press(|s: &mut State| {
                 s.connect();
-            }),
+            })
+        }
+    };
+    let names = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(space::HALF)
+        .child(
+            text("Apple Music")
+                .font(type_::HEADLINE)
+                .color(t.text_primary),
+        )
+        .child(
+            text(crate::view::account_status(s))
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .truncate(),
         );
-    }
-    line(t, "Account", right)
+    row()
+        .key("account-card")
+        .w_full()
+        .padding(space::S4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(t.fill_control)
+        .center_y()
+        .child(crate::view::avatar(t, 48.0))
+        .child(names)
+        .child(action)
 }
 
 fn library_line(s: &State, t: &Theme) -> El {
@@ -204,7 +243,7 @@ fn library_line(s: &State, t: &Theme) -> El {
         count(lib.albums.len(), "album"),
         count(lib.playlists.len(), "playlist"),
     );
-    line(t, "Library", value(t, summary))
+    line(t, "In Your Library", value(t, summary))
 }
 
 fn sync_line(s: &State, t: &Theme) -> El {
@@ -224,10 +263,10 @@ fn sync_line(s: &State, t: &Theme) -> El {
 /// The Settings window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = Theme::get(cx.system_dark());
-    let mut music = col().w_full().child(heading(t, "Apple Music")).child(group(
-        t,
-        vec![account_line(s, t), library_line(s, t), sync_line(s, t)],
-    ));
+    let mut music = col()
+        .w_full()
+        .child(heading(t, "Library"))
+        .child(group(t, vec![library_line(s, t), sync_line(s, t)]));
     // An error says what happened and what to do.
     if let Some(err) = &s.sync_error {
         music = music.child(
@@ -256,6 +295,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .padding(space::S6)
         .gap(space::S6)
         .fill(t.bg_window)
+        .child(account_card(s, t))
         .child(music)
         .child(look)
 }

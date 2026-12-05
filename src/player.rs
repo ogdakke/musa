@@ -170,6 +170,12 @@ impl Player {
         self.save();
     }
 
+    /// Stops and empties the queue, as on disconnecting.
+    pub fn clear(&mut self) {
+        self.queue = Queue::new();
+        self.stop();
+    }
+
     fn stop(&mut self) {
         self.status = PlayerStatus::Stopped;
         self.set_time(0.0);

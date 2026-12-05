@@ -751,20 +751,60 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         .child(rows.px(space::S2).scroll_bar(look.k))
         // The list scrolls under the hairline; the account stays put.
         .child(el().w_full().h(1.0).mb(space::S2).fill(t.separator))
-        .child(row().w_full().px(space::S2).child(account_button(t)))
+        .child(row().w_full().px(space::S2).child(account_button(s, t)))
 }
 
-/// The account, at the foot of the sidebar. It opens the account menu, which leads to
-/// Settings. The user asked for it; the Sidebar spec keeps actions in menus, and this is one.
-fn account_button(t: &Theme) -> El {
+/// The default avatar: a silhouette on a grey disc, as Apple draws an account without a
+/// picture. Apple's API gives no picture, so it is always this.
+pub(crate) fn avatar(t: &Theme, side: f32) -> El {
+    row()
+        .size(side, side)
+        .radius(side / 2.0)
+        .fill(t.artwork_placeholder)
+        .center()
+        .child(icon(&icons::SILHOUETTE, (side * 0.6).round()).color(t.text_secondary))
+}
+
+/// Under "Apple Music": the account's country once connected, else where it stands.
+pub(crate) fn account_status(s: &State) -> String {
+    match &s.account {
+        Account::Connected => s
+            .prefs
+            .storefront
+            .clone()
+            .unwrap_or_else(|| "Connected".to_owned()),
+        Account::Connecting => "Connecting".to_owned(),
+        Account::Disconnected(_) | Account::Failed(_) => "Not Connected".to_owned(),
+    }
+}
+
+/// The account, at the foot of the sidebar: the avatar, "Apple Music" and its country. It opens
+/// the account menu, which leads to Settings. The user asked for it; the Sidebar spec keeps
+/// actions in menus, and this is one.
+fn account_button(s: &State, t: &Theme) -> El {
+    let names = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text("Apple Music")
+                .font(type_::BODY)
+                .color(t.text_primary)
+                .truncate(),
+        )
+        .child(
+            text(account_status(s))
+                .font(type_::CALLOUT)
+                .color(t.text_secondary)
+                .truncate(),
+        );
     row()
         .key("account-button")
         .role("button")
-        .label("Account")
+        .label("Apple Music Account")
         .help("Account and Settings")
         .w_full()
-        .h(size::SIDEBAR_ROW)
-        .px(space::S2)
+        .h(ACCOUNT_ROW)
+        .px(space::S1H)
         .gap(space::S2)
         .radius(radius::SM)
         .center_y()
@@ -775,16 +815,13 @@ fn account_button(t: &Theme) -> El {
             tx.instant();
             menus::open_account(s, tx);
         })
-        .child(icon(&icons::PERSON, size::ICON).color(t.accent))
-        .child(
-            text("Apple Music")
-                .font(type_::BODY)
-                .color(t.text_primary)
-                .grow(1.0)
-                .truncate(),
-        )
+        .child(avatar(t, 28.0))
+        .child(names)
         .child(icon(&icons::CHOOSE, size::ICON).color(t.text_tertiary))
 }
+
+/// The account button's height: two lines of text beside a 28px avatar.
+const ACCOUNT_ROW: f32 = 40.0;
 
 // ---------------------------------------------------------------- songs
 

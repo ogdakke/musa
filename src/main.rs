@@ -465,7 +465,7 @@ fn main() {
         if in_bundle {
             musa::start_player(handle.clone());
         }
-        musa::start_sync(handle.clone());
+        handle.update(|s, _| s.after_launch());
     })
     .run();
 }

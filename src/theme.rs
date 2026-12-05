@@ -243,10 +243,10 @@ pub mod icons {
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
     outline!(PLUS, "M8 3v10M3 8h10");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");
-    // Someone, in a circle: the account.
-    outline!(
-        PERSON,
-        "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 8.4a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM3.9 12.6c.8-1.6 2.3-2.5 4.1-2.5s3.3.9 4.1 2.5"
+    // Head and shoulders, for the default avatar.
+    solid!(
+        SILHOUETTE,
+        "M8 8.2a2.9 2.9 0 1 0 0-5.8 2.9 2.9 0 0 0 0 5.8zM2.6 14c.5-2.9 2.7-4.6 5.4-4.6s4.9 1.7 5.4 4.6z"
     );
     // Up over down: a button that opens a list of choices, as a Mac pop-up button.
     outline!(CHOOSE, "M5.5 6.2 8 3.7l2.5 2.5M5.5 9.8 8 12.3l2.5-2.5");
