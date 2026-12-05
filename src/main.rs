@@ -231,6 +231,47 @@ fn mix_test(term: &str) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Plays the first songs of a playlist, by name, one at a time, and prints each song's ids
+/// and what the player says. Songs in a playlist are not always in the library.
+fn playlist_test(name: &str) {
+    let Ok(store) = store::Store::open(&sync::cache_path()) else {
+        return println!("FAILED: no cache");
+    };
+    let lib = sync::load_library(&store).unwrap_or_default();
+    let Some(list) = lib.playlists.iter().find(|p| p.name == name) else {
+        return println!("FAILED: no playlist named {name}");
+    };
+    let tracks = store.playlist_tracks(&list.id).unwrap_or_default();
+    println!("{} ({}): {} tracks", list.name, list.id, tracks.len());
+    musickit::player_start(|event| {
+        if event.error.is_some() || event.status == musickit::PlayerStatus::Playing {
+            println!(
+                "  event: gen {} {:?} song {} error {:?}",
+                event.generation, event.status, event.song, event.error
+            );
+        }
+    });
+    for (n, song) in tracks.iter().take(3).enumerate() {
+        println!(
+            "play {}: id {} catalog {:?}",
+            song.name, song.id, song.catalog_id
+        );
+        let item = musickit::PlayItem {
+            tag: n as u64 + 1,
+            id: song.id.clone(),
+            catalog_id: song.catalog_id.clone(),
+            name: song.name.clone(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            duration_ms: song.duration_ms,
+        };
+        musickit::player_play(n as u64 + 1, &[item], 0.0, true);
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    }
+    musickit::player_stop();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -290,6 +331,10 @@ fn main() {
             })
         }
         ["--play-test"] => cli(play_test),
+        ["--playlist-test", name] => {
+            let name = name.to_owned();
+            cli(move || playlist_test(&name))
+        }
         ["--mix-test", term] => {
             let term = term.to_owned();
             cli(move || mix_test(&term))

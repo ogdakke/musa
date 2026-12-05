@@ -66,6 +66,8 @@ pub enum Nav {
 
 /// How far a sideways swipe must go, in points, to turn the page when the fingers lift.
 pub const SWIPE_COMMIT: f32 = 90.0;
+/// How long after a page swipe its coasting may still arrive.
+const SWIPE_REST: std::time::Duration = std::time::Duration::from_millis(450);
 
 /// The tracks the main pane lists, filtered and sorted.
 pub enum Tracks {
@@ -146,6 +148,8 @@ pub struct State {
     swipe: (f32, f32, bool),
     /// A page swipe just ended: the coasting that follows belongs to it.
     swipe_coasts: bool,
+    /// When the last page swipe ended.
+    swipe_done: Option<std::time::Instant>,
     /// Set by a shelf under the pointer: this scroll is the shelf's, not a page swipe.
     pub swipe_block: bool,
     /// Whether the shelf under the pointer keeps the swipe in progress. Decided once per
@@ -183,6 +187,8 @@ pub struct State {
     pub side_active: bool,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
+    /// The pointer is on the scrubber: the player shows the times and a thicker bar.
+    pub scrub_hover: bool,
     /// Counts up while a song plays. The now-playing bars take their heights from it.
     pub beat: u64,
     /// Whether the track list was the last thing used. Its selection is red while it is and
@@ -225,6 +231,7 @@ impl State {
             forward: Vec::new(),
             swipe: (0.0, 0.0, false),
             swipe_coasts: false,
+            swipe_done: None,
             swipe_block: false,
             shelf_keeps: None,
             nav: Nav::RecentlyAdded,
@@ -245,6 +252,7 @@ impl State {
             online: false,
             side_active: false,
             scrub: None,
+            scrub_hover: false,
             beat: 0,
             list_active: false,
             sortable: rune_kit::SortableState::default(),
@@ -324,6 +332,15 @@ impl State {
         if e.momentum {
             return self.swipe_coasts;
         }
+        // The trackpad keeps sending the swipe's coasting after the fingers lift, and not
+        // always marked as such. For a moment after a swipe, sideways movement is that
+        // coasting: swallowed, so one swipe never turns two pages.
+        if let Some(done) = self.swipe_done {
+            if done.elapsed() < SWIPE_REST {
+                return self.swipe_coasts && e.dx.abs() >= e.dy.abs();
+            }
+            self.swipe_done = None;
+        }
         if e.phase == GesturePhase::Began {
             self.swipe = (0.0, 0.0, false);
             self.swipe_coasts = false;
@@ -354,6 +371,10 @@ impl State {
             let travel = self.swipe.0;
             self.swipe = (0.0, 0.0, false);
             self.swipe_coasts = true;
+            // Only a swipe that turned the page has coasting worth swallowing.
+            if travel.abs() >= SWIPE_COMMIT {
+                self.swipe_done = Some(std::time::Instant::now());
+            }
             if travel >= SWIPE_COMMIT {
                 self.go_back();
             } else if travel <= -SWIPE_COMMIT {
@@ -1365,8 +1386,6 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     // The compositor draws the player's glass. Everything else is Rune's own pass.
     let app = App::new(spec)
         .chrome(chrome)
-        // Every scroll view stretches past its ends and springs back, on Apple's curve.
-        .trackpad_momentum(true)
         .compositor(glass::Glass::default());
     let handle = app.handle();
     app.init(move || State::new(boot(), art_dir, handle))

@@ -41,7 +41,7 @@ fn layer(kind: u32, data: [f32; 4], shape: Shape, t: f32) -> Option<FxLayer> {
         rim: 0.1,
         tint: Rgb([data[0], data[1], data[2]]),
         tint_amount: 0.0,
-        veil: 0.55,
+        veil: 0.72,
         ..LensParams::default()
     };
     Some(Fx::lens(lens).on(shape).at(t))

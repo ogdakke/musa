@@ -110,6 +110,8 @@ pub mod type_ {
     pub const CAPTION: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).tracking(0.44);
     /// The two times in the transport bar: `caption` with tabular figures, not in capitals.
     pub const TIME: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0).features("'tnum' 1");
+    /// The two times over the scrubber while the pointer is on it.
+    pub const TIME_LARGE: TextStyle = TextStyle::new(15.0, 500.0).lh(18.0).features("'tnum' 1");
     /// Durations and track numbers: tabular figures.
     pub const NUMBER: TextStyle = BODY.features("'tnum' 1");
 }

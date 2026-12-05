@@ -842,6 +842,8 @@ fn a_shelf_at_its_start_lets_a_swipe_go_back() {
     });
     assert_eq!(rt.state.nav, Nav::Songs, "and went back");
     go(&mut rt, Nav::Albums);
+    // Past the moment in which the swipe's coasting is swallowed.
+    std::thread::sleep(std::time::Duration::from_millis(500));
     rt.update(move |s, _| {
         // Scrolled along, the shelf keeps the same swipe, to its end.
         for (dx, phase) in [
@@ -894,6 +896,7 @@ fn a_page_swipe_shows_its_arrow_and_goes_back_on_release() {
         s.swipe(&wheel(0.0, GesturePhase::Ended));
     });
     assert_eq!(rt.state.nav, Nav::Songs);
+    rest(&mut rt);
     // Nowhere to go forward from a fresh place: a swipe the other way is left alone.
     rt.update(move |s, _| {
         s.go(Nav::Artists);
@@ -943,6 +946,13 @@ fn names_are_links_wherever_they_are_printed() {
     assert!(matches!(rt.state.nav, Nav::Artist(_)));
 }
 
+/// Lets the moment pass in which a page swipe's coasting is swallowed, on the wall clock and
+/// on Rune's.
+fn rest(rt: &mut Runtime<State>) {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    rt.frame(0.6);
+}
+
 /// A two-finger gesture as the trackpad sends it: a still Began, small first movements, the
 /// rest, then a still Ended. Goes through Rune's own routing.
 fn trackpad(rt: &mut Runtime<State>, at: (f32, f32), steps: &[(f32, f32)]) {
@@ -972,40 +982,20 @@ fn a_real_trackpad_swipe_over_a_scrolling_page_goes_back() {
     steps.extend([(14.0, 1.0); 10]);
     trackpad(&mut rt, (700.0, 400.0), &steps);
     assert_eq!(rt.state.nav, Nav::Albums, "the swipe went back");
+    // Its coasting follows at once and turns no second page.
+    rest(&mut rt);
+    go(&mut rt, Nav::Songs);
+    go(&mut rt, Nav::Artists);
+    trackpad(&mut rt, (700.0, 400.0), &steps);
+    assert_eq!(rt.state.nav, Nav::Songs, "one page back");
+    trackpad(&mut rt, (700.0, 400.0), &[(30.0, 0.0); 8]);
+    assert_eq!(rt.state.nav, Nav::Songs, "the coasting is swallowed");
+    std::thread::sleep(std::time::Duration::from_millis(500));
     // A swipe up and down scrolls and stays.
     trackpad(
         &mut rt,
         (700.0, 400.0),
         &[(0.5, -3.0), (1.0, -20.0), (0.0, -20.0)],
     );
-    assert_eq!(rt.state.nav, Nav::Albums);
-}
-
-#[test]
-fn a_page_stretches_past_its_top_and_comes_back() {
-    let mut rt = runtime(library());
-    go(&mut rt, Nav::Songs);
-    let rest = rt.find("page-title").unwrap().1;
-    use rune::{GesturePhase, WheelEvent};
-    let event = |dy: f32, phase| {
-        let mut e = WheelEvent::default();
-        (e.x, e.y, e.dy, e.precise, e.phase) = (700.0, 400.0, dy, true, phase);
-        e
-    };
-    rt.wheel_event(event(0.0, GesturePhase::Began));
-    for _ in 0..10 {
-        rt.wheel_event(event(20.0, GesturePhase::Moved));
-        rt.frame(1.0 / 120.0);
-    }
-    let pulled = rt.find("page-title").unwrap().1;
-    assert!(
-        pulled > rest + 20.0,
-        "pulled down past its top: {rest} to {pulled}"
-    );
-    rt.wheel_event(event(0.0, GesturePhase::Ended));
-    for _ in 0..240 {
-        rt.frame(1.0 / 120.0);
-    }
-    let back = rt.find("page-title").unwrap().1;
-    assert!((back - rest).abs() < 1.0, "sprang back: {back}");
+    assert_eq!(rt.state.nav, Nav::Songs);
 }

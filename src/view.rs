@@ -188,7 +188,7 @@ fn link(key: String, words: El, hot: Color, to: Link) -> El {
 /// The top bar's height: the strip of the content area that drags the window.
 const BAR_H: f32 = 52.0;
 /// The floating player's height, and the gap under it.
-const PLAYER_H: f32 = 56.0;
+const PLAYER_H: f32 = 54.0;
 const PLAYER_GAP: f32 = space::S4;
 
 /// Back or Forward in the top bar. Disabled with nowhere to go.
@@ -2082,7 +2082,12 @@ fn connect_message(s: &State) -> Option<Message> {
 
 const QUEUE_W: f32 = 300.0;
 /// Artwork in the transport bar, and the height of the well it sits in.
-const BAR_ART: f32 = 44.0;
+const BAR_ART: f32 = 36.0;
+/// The now-playing well's height: the artwork, then the progress line under it.
+const WELL_H: f32 = 44.0;
+/// The scrubber under the pointer: how thick it is and how far it lifts off the bottom.
+const HOT_BAR: f32 = 8.0;
+const HOT_LIFT: f32 = 5.0;
 
 /// "3:07".
 fn clock(seconds: f64) -> String {
@@ -2185,19 +2190,21 @@ enum Slide {
     Cancelled,
 }
 
-/// Slider: a 4px track in `fill-press` filled with `text-secondary`. No thumb at rest. Under
-/// the pointer a 12px `text-primary` thumb shows and the fill darkens. A press anywhere jumps
-/// there and drags from it. Neutral, never the accent.
+/// The scrubber: a bar `thick` points tall in `fill-press`, filled with `text-primary` up to
+/// the value. No thumb, as in Apple Music's player. The bar lies `lift` points above the
+/// bottom of its `hit` height, and a press anywhere in that height jumps there and drags
+/// from it. Neutral, never the accent.
+#[allow(clippy::too_many_arguments)]
 fn slider(
     t: &Theme,
     key: &str,
     label: &str,
     value: f32,
     hit: f32,
+    thick: f32,
+    lift: f32,
     on: fn(&mut State, Slide),
 ) -> El {
-    const TRACK: f32 = 4.0;
-    const THUMB: f32 = 12.0;
     let value = if value.is_finite() {
         value.clamp(0.0, 1.0)
     } else {
@@ -2205,35 +2212,13 @@ fn slider(
     };
     // Two flexible parts share the width in the value's proportion.
     let (done, left) = (value.max(0.0001), (1.0 - value).max(0.0001));
-    let fill = el()
-        .grow(done)
-        .h_full()
-        .radius(TRACK / 2.0)
-        .fill(t.text_secondary)
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(TRACK / 2.0)
-                .fill(t.text_primary)
-                .group_opacity(0.0, 1.0),
-        );
     let track = row()
+        .key(format!("{key}-track"))
         .w_full()
-        .h(TRACK)
-        .radius(TRACK / 2.0)
+        .h(thick)
+        .clip_rounded(thick / 2.0)
         .fill(t.fill_press)
-        .child(fill)
-        .child(el().grow(left));
-    let thumb = row()
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center_y()
-        .child(el().grow(done))
-        .child(
-            el().size(THUMB, THUMB)
-                .radius(THUMB / 2.0)
-                .mx(-THUMB / 2.0)
-                .fill(t.text_primary)
-                .group_opacity(0.0, 1.0),
-        )
+        .child(el().grow(done).h_full().fill(t.text_primary))
         .child(el().grow(left));
     row()
         .key(key.to_owned())
@@ -2241,8 +2226,8 @@ fn slider(
         .label(label.to_owned())
         .w_full()
         .h(hit)
-        .center_y()
-        .hover_group()
+        .pb(lift)
+        .items_end()
         .focusable(true)
         .focus_ring(2.0, 2.0, t.focus_ring)
         .on_drag(move |s: &mut State, drag: &mut Drag, tx| {
@@ -2269,7 +2254,6 @@ fn slider(
             true
         })
         .child(track)
-        .child(thumb)
 }
 
 // ---------------------------------------------------------------- transport bar
@@ -2294,12 +2278,15 @@ fn scrub(s: &mut State, slide: Slide) {
 /// The now-playing well: artwork flush left, the title between the two times, artist and
 /// album under it, the scrubber along the bottom. With nothing playing, one note glyph.
 fn well(s: &State, t: &Theme) -> El {
-    let well = row().key("now-playing").grow(1.0).min_w(0.0).h(BAR_ART);
+    let well = el().key("now-playing").grow(1.0).min_w(0.0).h(WELL_H);
     let player = &s.player;
     let Some(song) = player.current() else {
-        return well
-            .center()
-            .child(icon(&icons::NOTE, size::ICON).color(t.text_tertiary));
+        return well.child(
+            row()
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .child(icon(&icons::NOTE, size::ICON).color(t.text_tertiary)),
+        );
     };
     let duration = player.duration();
     let at = s.scrub.map_or(player.position(), f64::from);
@@ -2312,54 +2299,102 @@ fn well(s: &State, t: &Theme) -> El {
     } else {
         format!("{} — {}", song.artist, song.album)
     };
-    let time = |label: String, align: Align| {
-        text(label)
-            .font(type_::TIME)
-            // On glass the page shows through, so the words here are `text-primary`.
-            .color(t.text_primary)
-            .w(36.0)
-            .align(align)
+    // The pointer is on the scrubber, or dragging it: the bar grows, the times come in over
+    // it, and the song steps back behind them.
+    let hot = s.scrub_hover || s.scrub.is_some();
+    // A click on the title, on the artist and album, or on More opens the song's menu under
+    // it: Go to Album, Go to Artist, Show in.
+    let menu = |key: &'static str, words: El| {
+        row()
+            .key(key)
+            .role("button")
+            .min_w(0.0)
+            .cursor(Cursor::Pointer)
+            .press_on_down()
+            .on_press_tx(move |s: &mut State, tx| {
+                tx.instant();
+                menus::open(s, Target::Playing, key, tx);
+            })
+            .child(words.min_w(0.0))
     };
-    let line = row()
-        .w_full()
-        .gap(space::S2)
-        .center_y()
-        .child(time(clock(at), Align::Start))
+    // On glass the page shows through, so every word here is `text-primary`.
+    let titles = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .justify_center()
         .child(
-            text(song.name.clone())
-                .font(type_::BODY_STRONG)
-                .color(t.text_primary)
-                .truncate()
-                .align(Align::Center)
-                .grow(1.0)
-                .min_w(0.0),
+            row().child(menu(
+                "playing-title",
+                text(song.name.clone())
+                    .font(type_::BODY_STRONG)
+                    .color(t.text_primary)
+                    .truncate(),
+            )),
         )
-        .child(time(format!("-{}", clock(duration - at)), Align::End));
-    let sub = text(by)
-        .font(type_::CALLOUT)
-        .color(t.text_primary)
-        .truncate()
-        .align(Align::Center)
-        .w_full();
+        .child(
+            row().child(menu(
+                "playing-by",
+                text(by)
+                    .font(type_::CALLOUT)
+                    .color(t.text_primary)
+                    .truncate(),
+            )),
+        );
+    let more = icon_button(t, "playing-more", "More", &icons::MORE, Btn::Normal, false)
+        .on_press_tx(|s: &mut State, tx| {
+            tx.instant();
+            menus::open(s, Target::Playing, "playing-more", tx);
+        });
+    let cover = artwork(s, t, &song.artwork, Size::Thumb, BAR_ART, radius::SM);
+    let info = row()
+        .key("playing-info")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(BAR_ART)
+        .gap(space::S3)
+        .center_y()
+        .child(cover)
+        .child(titles)
+        .child(more)
+        .opacity(if hot { 0.12 } else { 1.0 })
+        .scale(if hot { 0.94 } else { 1.0 })
+        .blur(if hot { 5.0 } else { 0.0 });
+    let time = |label: String| text(label).font(type_::TIME_LARGE).color(t.text_primary);
+    let times = row()
+        .key("playing-times")
+        .pin(
+            Some(space::S1),
+            None,
+            Some(space::S1),
+            Some(HOT_LIFT + HOT_BAR + space::S1),
+        )
+        .child(time(clock(at)))
+        .child(el().grow(1.0))
+        .child(time(format!("-{}", clock(duration - at))))
+        .opacity(if hot { 1.0 } else { 0.0 })
+        .scale(if hot { 1.0 } else { 0.92 })
+        .blur(if hot { 0.0 } else { 4.0 });
     let fraction = if duration > 0.0 {
         (at / duration) as f32
     } else {
         0.0
     };
-    let body = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .justify_center()
-        .px(space::S3)
-        .gap(1.0)
-        .child(line)
-        .child(sub)
-        .child(slider(t, "scrubber", "Position", fraction, 10.0, scrub).mb(-1.0));
-    let cover = artwork(s, t, &song.artwork, Size::Thumb, BAR_ART, radius::SM);
-    // A right-click on what is playing opens its menu, with "Show in".
-    well.child(cover)
-        .child(body)
+    let (hit, thick, lift) = if hot {
+        (WELL_H - space::S2, HOT_BAR, HOT_LIFT)
+    } else {
+        (12.0, 3.0, 1.0)
+    };
+    let scrubber = el().pin(Some(0.0), None, Some(0.0), Some(0.0)).child(
+        slider(t, "scrubber", "Position", fraction, hit, thick, lift, scrub).on_hover_change(
+            |s: &mut State, on, _| {
+                s.scrub_hover = on;
+            },
+        ),
+    );
+    // A right-click on what is playing opens its menu too.
+    well.child(info)
+        .child(times)
+        .child(scrubber)
         .on_secondary_press(|s: &mut State, at, tx| {
             tx.instant();
             menus::open(s, Target::Playing, at, tx);
@@ -2454,7 +2489,7 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
             s.rev += 1;
         },
     );
-    let width = (content_w - 2.0 * space::S6).clamp(360.0, 720.0);
+    let width = (content_w - 2.0 * space::S6).clamp(360.0, 760.0);
     row()
         .key("transport")
         .pin(
