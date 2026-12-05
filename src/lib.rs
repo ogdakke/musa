@@ -1,5 +1,6 @@
 //! Musa, a native Apple Music client. See PLAN.md.
 
+pub mod account;
 pub mod albums;
 pub mod api;
 pub mod art;
@@ -13,6 +14,7 @@ pub mod musickit;
 pub mod player;
 pub mod prefs;
 pub mod queue;
+pub mod settings;
 pub mod store;
 pub mod sync;
 pub mod theme;
@@ -22,7 +24,12 @@ pub mod writes;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::{App, AppHandle, AppSpec, Chrome, ImageCache, Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{
+    App, AppHandle, AppSpec, Chrome, ImageCache, Key, KeyEvent, MenuItem, TextEdit, Tx, Waker,
+};
+
+/// The app menu's About item, by its AppKit action.
+const ABOUT: &str = "orderFrontStandardAboutPanel:";
 
 use art::Art;
 use library::Library;
@@ -252,6 +259,8 @@ pub struct State {
     pub art: Art,
     pub syncing: bool,
     pub sync_error: Option<String>,
+    /// The Settings window, once opened. Closing it hides it, so it reopens as it was.
+    pub settings: Option<rune::WindowHandle>,
     handle: AppHandle<State>,
 }
 
@@ -267,7 +276,7 @@ impl State {
             artists,
         } = boot;
         let account = match auth {
-            AuthStatus::Authorized => Account::Connected,
+            AuthStatus::Authorized if !prefs.disconnected => Account::Connected,
             status => Account::Disconnected(status),
         };
         let mut state = Self {
@@ -320,8 +329,12 @@ impl State {
             art: Art::new(art_dir),
             syncing: false,
             sync_error: None,
+            settings: None,
             handle,
         };
+        state
+            .handle
+            .set_color_scheme(state.prefs.appearance.scheme());
         state.reopen();
         state
     }
@@ -1482,6 +1495,10 @@ impl State {
         }
         self.account = Account::Connecting;
         self.sync_error = None;
+        if self.prefs.disconnected {
+            self.prefs.disconnected = false;
+            self.prefs.save();
+        }
         let handle = self.handle.clone();
         let spawned = rune::task::spawn("connect", move || {
             let account = match musickit::request_authorization() {
@@ -1668,6 +1685,14 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     // The compositor draws the player's glass. Everything else is Rune's own pass.
     let app = App::new(spec)
         .chrome(chrome)
+        // Settings, where every Mac app keeps it: under About in the app menu.
+        .menu_item(MenuItem::separator().after(ABOUT))
+        .menu_item(
+            MenuItem::new("Settings…", |s: &mut State, tx| s.open_settings(tx))
+                .id("settings")
+                .key_equivalent("cmd+comma".parse().expect("a shortcut"))
+                .after(ABOUT),
+        )
         .compositor(glass::Glass::default())
         .on_quit(|s, _| s.save_on_quit())
         // Kept in memory as the window moves; `save_on_quit` writes it. No redraw.
@@ -1694,7 +1719,13 @@ pub fn start_sync(handle: AppHandle<State>) {
             let result = run_sync(&handle);
             handle.update(move |s, _| {
                 s.syncing = false;
-                s.sync_error = result.err().map(|e| e.to_string());
+                match result {
+                    Ok(()) => {
+                        s.sync_error = None;
+                        s.prefs.synced_at = Some(settings::now());
+                    }
+                    Err(e) => s.sync_error = Some(e.to_string()),
+                }
             });
         });
 }
@@ -1704,7 +1735,12 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
     let mut store = store::Store::open(&sync::cache_path())?;
     let publish = |store: &store::Store| -> Result<(), sync::SyncError> {
         let lib = sync::load_library(store)?;
-        handle.update(move |s, _| s.set_library(lib));
+        // A sync that was running when the user disconnected lands nothing.
+        handle.update(move |s, _| {
+            if s.account == Account::Connected {
+                s.set_library(lib);
+            }
+        });
         Ok(())
     };
     sync::sync_library(&client, &mut store)?;
@@ -1719,6 +1755,9 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
     if let Ok(fresh) = home::refresh(&client, home::Home::load(&path)) {
         fresh.save(&path);
         handle.update(move |s, _| {
+            if s.account != Account::Connected {
+                return;
+            }
             s.home = fresh;
             if matches!(s.nav, Nav::Remote(_)) {
                 s.refresh();

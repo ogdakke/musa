@@ -188,6 +188,14 @@ fn main() {
         report.row(&format!("Open {label}, worst of 5"), worst, FRAME_MS);
     }
 
+    // Settings: its own window, drawn in its first frame. Closing hides it, so the first open
+    // is the one that builds it.
+    let start = Instant::now();
+    rt.update(|s, tx| s.open_settings(tx));
+    rt.with_window("settings", |window| window.frame(1.0 / 120.0))
+        .expect("Settings opens");
+    report.row("Open Settings, first time", ms(start), FRAME_MS);
+
     // Search: filter and draw, per keystroke.
     let mut worst_filter: f64 = 0.0;
     let mut worst_frame: f64 = 0.0;

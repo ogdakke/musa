@@ -116,6 +116,19 @@ Where the app differs because the user asked:
 - Home shows Apple Music's recommendations. Shelves scroll sideways.
 - Back and Forward: the arrows, a two-finger sideways swipe, Cmd-[ and Cmd-].
 - The menu of the playing song has "Show in", which opens the list it plays from.
+- An account button sits at the foot of the sidebar, under a hairline: a default avatar,
+  "Apple Music" (with Not Connected under it when so). It opens a native menu:
+  where Musa stands, Sync Library, Settings… (⌘,, also in the app menu), and Disconnect….
+- Settings is its own titled, fixed-size window sharing the app's state
+  (`src/settings.rs`): an account card with Connect or Disconnect…, the library's size,
+  when it last synced with Sync Now, and Appearance (System, Light, Dark, kept in
+  `prefs.json`). The design system has no settings screen; it is built from its tokens and
+  Button, with a Mac pop-up button that opens a native menu.
+- Disconnect asks first, then stops playback and clears the library and every cache of
+  Apple Music data from memory and disk (`src/account.rs`). Musa stays disconnected across
+  launches until Connect. It is disabled while a sync runs, which would write the library
+  back. macOS gives an app no way to give up its Apple Music access, so the dialog says where
+  to turn it off. The artwork cache stays.
 
 Where Apple's API changes what the app can do:
 
@@ -231,6 +244,11 @@ gets Music.app's output quality but can't queue arbitrary catalog tracks.
 ## What Apple's API doesn't offer
 
 - Lyrics. Not in the public API at all, only on private endpoints. Out of scope.
+- The account's name and picture. MusicKit has no identity, and `/v1/me/social-profile`
+  answers 404 on the public API (checked 2026-12-06). Music gets them through private
+  frameworks; no entitlement opens them. Sign in with Apple would give a name only, once,
+  editable by the user, and needs a provisioning profile. The Mac's own user is not the
+  Apple Music account, so Musa doesn't show it.
 - Removing from the library, and renaming, reordering or deleting playlists. Private only.
 - MusicKit's library write methods don't exist on macOS, so adding to the library, creating
   playlists, ratings and favorites go through the REST API.
