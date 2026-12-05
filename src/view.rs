@@ -25,7 +25,16 @@ const HEAD_H: f32 = 24.0;
 /// rune-kit's kit in Musa's colours, for scroll bars, menus and the scrubber. Built once per
 /// appearance.
 fn kit(dark: bool) -> &'static Kit {
-    fn build(dark: bool) -> &'static Kit {
+    kit_for(dark, false)
+}
+
+/// The kit for sliders: the same, with a neutral fill.
+fn slider_kit(dark: bool) -> &'static Kit {
+    kit_for(dark, true)
+}
+
+fn kit_for(dark: bool, neutral: bool) -> &'static Kit {
+    fn build(dark: bool, neutral: bool) -> &'static Kit {
         let t = Theme::get(dark);
         let mut kit = Kit::neutral(dark);
         let c = &mut kit.c;
@@ -46,12 +55,16 @@ fn kit(dark: bool) -> &'static Kit {
         c.surface_raised_base = t.bg_raised;
         c.surface_raised_hover = t.fill_hover;
         c.surface_float = t.bg_raised;
+        if neutral {
+            // Sliders and progress are neutral. Red in a slider reads as an error.
+            kit.c.bg_accent = t.text_secondary;
+        }
         Box::leak(Box::new(kit))
     }
     thread_local! {
-        static KITS: [&'static Kit; 2] = [build(false), build(true)];
+        static KITS: [&'static Kit; 4] = [build(false, false), build(true, false), build(false, true), build(true, true)];
     }
-    KITS.with(|kits| kits[usize::from(dark)])
+    KITS.with(|kits| kits[usize::from(dark) + 2 * usize::from(neutral)])
 }
 
 /// What a view needs to draw: the theme and the scroll bar kit for the current appearance.
@@ -1390,6 +1403,16 @@ fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, color: C
         .child(icon(glyph, size::ICON).color(color))
 }
 
+/// A button with nothing to act on: `text-tertiary`, no hover, no press.
+fn disabled_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon) -> El {
+    row()
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .size(size::CONTROL, size::CONTROL)
+        .center()
+        .child(icon(glyph, size::ICON).color(t.text_tertiary))
+}
+
 /// The bar along the bottom: controls, what is playing, the queue button.
 fn transport(s: &State, look: Look) -> El {
     let t = look.t;
@@ -1433,18 +1456,30 @@ fn transport(s: &State, look: Look) -> El {
                 s.player.toggle_shuffle();
             },
         ))
-        .child(act(
-            icon_button(t, "previous", "Previous", &icons::PREVIOUS, ink),
-            |s| s.player.previous(),
-        ))
-        .child(act(
-            icon_button(t, "play", play_label, play_glyph, ink),
-            State::play_pause,
-        ))
-        .child(act(
-            icon_button(t, "next", "Next", &icons::NEXT, ink),
-            |s| s.player.next(),
-        ))
+        .child(if idle {
+            disabled_button(t, "previous", "Previous", &icons::PREVIOUS)
+        } else {
+            act(
+                icon_button(t, "previous", "Previous", &icons::PREVIOUS, ink),
+                |s| s.player.previous(),
+            )
+        })
+        .child(if idle && s.track_count() == 0 {
+            disabled_button(t, "play", "Play", &icons::PLAY)
+        } else {
+            // With nothing queued, Play starts the list on screen.
+            act(
+                icon_button(t, "play", play_label, play_glyph, t.text_primary),
+                State::play_pause,
+            )
+        })
+        .child(if idle {
+            disabled_button(t, "next", "Next", &icons::NEXT)
+        } else {
+            act(icon_button(t, "next", "Next", &icons::NEXT, ink), |s| {
+                s.player.next()
+            })
+        })
         .child(act(
             icon_button(
                 t,
@@ -1467,7 +1502,10 @@ fn transport(s: &State, look: Look) -> El {
     if let Some(song) = player.current() {
         let duration = player.duration();
         let at = s.scrub.map_or(player.position(), f64::from);
-        let by = if song.album.is_empty() {
+        // An error is a plain sentence where the artist was.
+        let by = if player.error.is_some() {
+            "Couldn't play this song. Try again, or check your Apple Music subscription.".to_owned()
+        } else if song.album.is_empty() {
             song.artist.clone()
         } else {
             format!("{} — {}", song.artist, song.album)
@@ -1485,7 +1523,7 @@ fn transport(s: &State, look: Look) -> El {
                     s.scrub = Some(value);
                 }
             })
-            .build(look.k);
+            .build(slider_kit(look.k.dark));
         let titles = row()
             .w_full()
             .gap(space::S2)
@@ -1538,9 +1576,6 @@ fn transport(s: &State, look: Look) -> El {
                     .child(titles)
                     .child(times),
             );
-        if let Some(error) = &player.error {
-            now = now.help(error.clone());
-        }
     }
     let queue = act(
         icon_button(t, "queue-button", "Queue", &icons::QUEUE, lit(s.queue_open)),
@@ -1665,9 +1700,10 @@ fn queue_panel(s: &State, look: Look) -> El {
 fn queue_head(t: &Theme, head: QueueHead, source: &str) -> El {
     let title = match head {
         QueueHead::NowPlaying => "Now Playing".to_owned(),
-        QueueHead::Next => "Up Next".to_owned(),
-        QueueHead::Later if source.is_empty() => "Next".to_owned(),
-        QueueHead::Later => format!("Next From {source}"),
+        // Music's names.
+        QueueHead::Next => "Playing Next".to_owned(),
+        QueueHead::Later if source.is_empty() => "Continue Playing".to_owned(),
+        QueueHead::Later => format!("Playing Next From {source}"),
         QueueHead::History => "History".to_owned(),
     };
     let mut line = row()
