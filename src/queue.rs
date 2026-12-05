@@ -95,6 +95,14 @@ impl Queue {
         self.seed.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
+    /// A random index below `len`, or 0 when there is nothing to pick from.
+    pub fn pick(&mut self, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        (self.random() % len as u64) as usize
+    }
+
     fn shuffle_later(&mut self) {
         for i in (1..self.later.len()).rev() {
             let j = (self.random() % (i as u64 + 1)) as usize;

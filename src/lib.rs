@@ -17,6 +17,7 @@ pub mod store;
 pub mod sync;
 pub mod theme;
 pub mod view;
+pub mod writes;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -125,6 +126,39 @@ pub enum QueueHead {
     History,
 }
 
+/// The most artists, albums or playlists a search shows. Each is a shelf that scrolls sideways.
+pub const FOUND_CAP: usize = 12;
+
+/// Library artists, albums and playlists that match the search.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Found {
+    pub artists: Vec<u32>,
+    pub albums: Vec<u32>,
+    pub playlists: Vec<u32>,
+}
+
+impl Found {
+    pub fn is_empty(&self) -> bool {
+        self.artists.is_empty() && self.albums.is_empty() && self.playlists.is_empty()
+    }
+}
+
+/// One step of Back and Forward: a view, the search over it if there was one, and how far
+/// down it was scrolled, so Back returns to the same results at the same spot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub nav: Nav,
+    pub search: String,
+    pub scroll: f32,
+}
+
+impl Place {
+    /// The same view and search, wherever it is scrolled.
+    pub fn same_as(&self, other: &Place) -> bool {
+        self.nav == other.nav && self.search == other.search
+    }
+}
+
 pub struct State {
     pub account: Account,
     pub lib: Library,
@@ -140,9 +174,22 @@ pub struct State {
     pub album_tracks: Vec<Song>,
     /// Albums asked of Apple Music this run, so none is asked twice.
     album_asked: std::collections::HashSet<String>,
+    /// A catalogue album or playlist being fetched so it can play.
+    fetching: Option<String>,
     /// Where Back and Forward lead.
-    pub back: Vec<Nav>,
-    pub forward: Vec<Nav>,
+    pub back: Vec<Place>,
+    pub forward: Vec<Place>,
+    /// How far down the page on screen is scrolled, in points. The page's scroll area keeps it
+    /// up to date, and Back and Forward save it with each place.
+    pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where the next page to mount should scroll to: a place Back or Forward returned to.
+    pub restore_scroll: Option<f32>,
+    /// A new playlist being named in the sidebar.
+    pub naming: Option<writes::Naming>,
+    /// How many playlists were made this run, for the IDs they show under until Apple's arrive.
+    made: u32,
+    /// Catalogue items on their way into the library, so a second click doesn't add them again.
+    adding: Vec<Vec<String>>,
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
@@ -164,6 +211,9 @@ pub struct State {
     pub grid: Vec<u32>,
     /// Artist indices the Artists view shows.
     pub artist_rows: Vec<u32>,
+    /// What the search finds in the library besides songs: artist, album and playlist
+    /// indices, each list capped at `FOUND_CAP`.
+    pub found: Found,
     pub prefs: Prefs,
     /// Changes whenever `tracks` or `grid` do. Lists key their contents on it.
     pub rev: u64,
@@ -185,6 +235,9 @@ pub struct State {
     pub online: bool,
     /// Whether the sidebar was used last, so the arrow keys move through it.
     pub side_active: bool,
+    /// The sidebar row the user went to, by key. A pinned playlist has two rows, and only the
+    /// one the user is on is selected.
+    pub side_key: Option<String>,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
     /// The pointer is on the scrubber: the player shows the times and a thicker bar.
@@ -227,8 +280,14 @@ impl State {
             artist_asked: Default::default(),
             album_tracks: Vec::new(),
             album_asked: Default::default(),
+            fetching: None,
             back: Vec::new(),
             forward: Vec::new(),
+            scroll_y: Default::default(),
+            restore_scroll: None,
+            naming: None,
+            made: 0,
+            adding: Vec::new(),
             swipe: (0.0, 0.0, false),
             swipe_coasts: false,
             swipe_done: None,
@@ -240,6 +299,7 @@ impl State {
             tracks: Tracks::Songs(Vec::new()),
             grid: Vec::new(),
             artist_rows: Vec::new(),
+            found: Found::default(),
             prefs,
             rev: 0,
             page: 0,
@@ -251,6 +311,7 @@ impl State {
             search_seq: Arc::default(),
             online: false,
             side_active: false,
+            side_key: None,
             scrub: None,
             scrub_hover: false,
             beat: 0,
@@ -273,8 +334,8 @@ impl State {
 
     /// Opens `nav`, leaving search and any filter.
     pub fn go(&mut self, nav: Nav) {
-        if nav != self.nav {
-            self.back.push(self.nav.clone());
+        if nav != self.nav || self.query().is_some() {
+            self.back.push(self.place());
             // Bounded: only the last hundred places are kept.
             if self.back.len() > 100 {
                 self.back.remove(0);
@@ -284,19 +345,39 @@ impl State {
         self.show(nav);
     }
 
+    /// Where the user is now, for Back and Forward.
+    fn place(&self) -> Place {
+        Place {
+            nav: self.nav.clone(),
+            search: self.query().unwrap_or_default().to_owned(),
+            scroll: self.scroll_y.get(),
+        }
+    }
+
+    /// Shows a place from the history, with its search.
+    fn show_place(&mut self, place: Place) {
+        self.show(place.nav);
+        if !place.search.is_empty() {
+            self.search = TextEdit::new(place.search);
+            self.search_changed();
+        }
+        // The page mounts at the top and scrolls back to where it was (`view::shell_over`).
+        self.restore_scroll = (place.scroll > 0.0).then_some(place.scroll);
+    }
+
     /// Back to the place before this one.
     pub fn go_back(&mut self) {
-        if let Some(nav) = self.back.pop() {
-            self.forward.push(self.nav.clone());
-            self.show(nav);
+        if let Some(place) = self.back.pop() {
+            self.forward.push(self.place());
+            self.show_place(place);
         }
     }
 
     /// Forward again after going back.
     pub fn go_forward(&mut self) {
-        if let Some(nav) = self.forward.pop() {
-            self.back.push(self.nav.clone());
-            self.show(nav);
+        if let Some(place) = self.forward.pop() {
+            self.back.push(self.place());
+            self.show_place(place);
         }
     }
 
@@ -408,6 +489,7 @@ impl State {
     /// Asks Apple Music for the whole album on screen, unless it is here already. The page
     /// shows the library's songs until the rest arrives.
     fn want_album(&mut self) {
+        self.want_playlist();
         let id = match &self.nav {
             Nav::Album(id) => id.clone(),
             // A catalogue album opened from an artist page: its header is known, its tracks
@@ -451,6 +533,31 @@ impl State {
         });
     }
 
+    /// Asks Apple Music for the tracks of a Home playlist on screen whose tracks the last sync
+    /// didn't get, once a run.
+    fn want_playlist(&mut self) {
+        let Nav::Remote(id) = &self.nav else { return };
+        let empty = self.remote_tracks(id).is_empty()
+            && self
+                .remote_item(id)
+                .is_some_and(|item| item.kind == home::Kind::Playlist);
+        if !empty || !self.online || !self.album_asked.insert(id.clone()) {
+            return;
+        }
+        let (id, handle) = (id.clone(), self.handle.clone());
+        let _ = rune::task::spawn("playlist", move || {
+            let Ok(tracks) = catalog_client().catalog_tracks(home::Kind::Playlist, &id) else {
+                return;
+            };
+            handle.update(move |s, _| {
+                s.home.tracks.insert(id.clone(), tracks);
+                if s.nav == Nav::Remote(id) {
+                    s.refresh();
+                }
+            });
+        });
+    }
+
     /// The artist page on screen, once Apple Music's is here.
     pub fn artist_page(&self) -> Option<&artists::Page> {
         match (self.query(), &self.nav) {
@@ -470,9 +577,9 @@ impl State {
             for item in &items {
                 self.albums.stub(item);
             }
-            return;
         }
-        if !self.online || self.artists.knows(&name) || !self.artist_asked.insert(name.clone()) {
+        // A page a day old still shows, and is fetched again behind it.
+        if !self.online || self.artists.fresh(&name) || !self.artist_asked.insert(name.clone()) {
             return;
         }
         let library_id = self
@@ -554,21 +661,45 @@ impl State {
 
     /// Fetches a catalogue album whose tracks aren't here yet, then plays it.
     fn fetch_and_play(&mut self, id: String) {
-        if !self.online {
+        // One fetch at a time for the same list: clicking Play again while it is on its way
+        // doesn't start it twice.
+        if !self.online || self.fetching.as_deref() == Some(id.as_str()) {
             return;
         }
+        let kind = self
+            .remote_item(&id)
+            .map_or(home::Kind::Album, |item| item.kind);
+        self.fetching = Some(id.clone());
+        // What plays now. If the user starts something else meanwhile, that wins.
+        let playing = self.player.queue.current.as_ref().map(|entry| entry.tag);
         let handle = self.handle.clone();
         let _ = rune::task::spawn("album", move || {
-            let Ok(full) = catalog_client().full_album(&id) else {
-                return;
+            let client = catalog_client();
+            let fetched = match kind {
+                home::Kind::Album => client.full_album(&id).map(|full| {
+                    albums::store(
+                        &albums::Albums::default_path(),
+                        &[(id.clone(), full.clone())],
+                    );
+                    (Some(full), Vec::new())
+                }),
+                // A playlist from Home: its tracks, from the playlist and not the albums.
+                home::Kind::Playlist => client
+                    .catalog_tracks(home::Kind::Playlist, &id)
+                    .map(|tracks| (None, tracks)),
             };
-            albums::store(
-                &albums::Albums::default_path(),
-                &[(id.clone(), full.clone())],
-            );
             handle.update(move |s, _| {
-                s.albums.insert(&id, full);
-                if !s.remote_tracks(&id).is_empty() {
+                if s.fetching.as_deref() == Some(id.as_str()) {
+                    s.fetching = None;
+                }
+                let Ok((full, tracks)) = fetched else { return };
+                match full {
+                    Some(full) => s.albums.insert(&id, full),
+                    None if !tracks.is_empty() => drop(s.home.tracks.insert(id.clone(), tracks)),
+                    None => {}
+                }
+                let still = s.player.queue.current.as_ref().map(|entry| entry.tag) == playing;
+                if still && !s.remote_tracks(&id).is_empty() {
                     s.play(&Target::Remote(id));
                 }
             });
@@ -626,6 +757,7 @@ impl State {
         }
         let seq = self.search_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let (latest, handle) = (self.search_seq.clone(), self.handle.clone());
+        let asked_from = self.place();
         let _ = rune::task::spawn("album", move || {
             let client = catalog_client();
             let Some(id) = album.or_else(|| client.album_of_song(&song).ok().flatten()) else {
@@ -640,8 +772,12 @@ impl State {
             );
             handle.update(move |s, _| {
                 s.albums.insert(&id, full);
-                // Only if the user hasn't searched or asked for another album since.
-                if latest.load(Ordering::Relaxed) == seq && s.remote_item(&id).is_some() {
+                // Only if the user hasn't searched, asked for another album or gone anywhere
+                // else since.
+                if latest.load(Ordering::Relaxed) == seq
+                    && s.place().same_as(&asked_from)
+                    && s.remote_item(&id).is_some()
+                {
                     s.go(Nav::Remote(id));
                 }
             });
@@ -651,6 +787,9 @@ impl State {
     /// Shows `nav` without touching the history.
     fn show(&mut self, nav: Nav) {
         self.swipe = (0.0, 0.0, false);
+        // A new page opens at its top.
+        self.scroll_y.set(0.0);
+        self.restore_scroll = None;
         self.nav = nav;
         self.search = TextEdit::new("");
         self.catalog.clear();
@@ -726,7 +865,15 @@ impl State {
     /// Plays the track list from the top, shuffled or not.
     pub fn play_all(&mut self, shuffle: bool) {
         self.player.queue.shuffle = shuffle;
-        self.play_track(0);
+        // Shuffle starts on any song of the list, not always its first.
+        let start = if shuffle {
+            self.player
+                .queue
+                .pick(self.track_count().min(queue::LIST_CAP))
+        } else {
+            0
+        };
+        self.play_track(start);
     }
 
     /// A click on a column heading: sorts by it, flips it, then goes back to the list's order.
@@ -754,15 +901,7 @@ impl State {
         // An album page lists the whole album once Apple Music's list of it is here.
         self.album_tracks = match (self.query(), &self.nav) {
             (None, Nav::ArtistTop(name)) => self.artists.get(name).map(|page| page.top.clone()),
-            (None, Nav::Album(id)) => self.albums.get(id).map(|full| {
-                let mine: Vec<&Song> = self
-                    .lib
-                    .album_songs(id)
-                    .iter()
-                    .filter_map(|&i| self.lib.songs.get(i as usize))
-                    .collect();
-                albums::merge(full, &mine)
-            }),
+            (None, Nav::Album(id)) => self.whole_album(id),
             _ => None,
         }
         .unwrap_or_default();
@@ -833,8 +972,39 @@ impl State {
             Nav::Playlists => lib.filter_playlists(&words),
             _ => Vec::new(),
         };
+        // A search finds artists, albums and playlists by name too, as Apple Music's does.
+        self.found = match self.query() {
+            Some(query) => {
+                let query = library::words(query);
+                let capped = |mut found: Vec<u32>| {
+                    found.truncate(FOUND_CAP);
+                    found
+                };
+                let mut albums = all(lib.albums.len());
+                lib.arrange_albums(&mut albums, &query, Some(AlbumSort::Artist));
+                Found {
+                    artists: capped(lib.filter_artists(&query)),
+                    albums: capped(albums),
+                    playlists: capped(lib.filter_playlists(&query)),
+                }
+            }
+            None => Found::default(),
+        };
         self.selected = None;
         self.rev += 1;
+    }
+
+    /// A library album whole, the library's own copies used where there are some, once Apple
+    /// Music's list of it is here.
+    fn whole_album(&self, id: &str) -> Option<Vec<Song>> {
+        let full = self.albums.get(id)?;
+        let mine: Vec<&Song> = self
+            .lib
+            .album_songs(id)
+            .iter()
+            .filter_map(|&i| self.lib.songs.get(i as usize))
+            .collect();
+        Some(albums::merge(full, &mine))
     }
 
     pub fn track_count(&self) -> usize {
@@ -887,13 +1057,15 @@ impl State {
                 .get(id)
                 .cloned()
                 .unwrap_or_default(),
-            Target::Album(id) => self
-                .lib
-                .album_songs(id)
-                .iter()
-                .filter_map(|&i| self.lib.songs.get(i as usize))
-                .cloned()
-                .collect(),
+            // The whole album, as its page lists it.
+            Target::Album(id) => self.whole_album(id).unwrap_or_else(|| {
+                self.lib
+                    .album_songs(id)
+                    .iter()
+                    .filter_map(|&i| self.lib.songs.get(i as usize))
+                    .cloned()
+                    .collect()
+            }),
         }
     }
 
@@ -925,9 +1097,9 @@ impl State {
                 .playlist(id)
                 .map(|list| list.name.clone())
                 .unwrap_or_default(),
+            // From Home, or a catalogue album opened from an artist page.
             Nav::Remote(id) => self
-                .home
-                .item(id)
+                .remote_item(id)
                 .map(|item| item.name.clone())
                 .unwrap_or_default(),
             _ => view::page_title(self),
@@ -1063,42 +1235,85 @@ impl State {
         self.prefs.save();
     }
 
-    /// Every sidebar row's view, top to bottom: pins, the library, then playlists.
-    pub fn side_order(&self) -> Vec<Nav> {
-        let pins = self.prefs.pins.iter().filter_map(|pin| match pin {
-            Pin::Playlist(id) => self.lib.playlist(id).map(|_| Nav::Playlist(id.clone())),
-            Pin::Album(id) => self.lib.album(id).map(|_| Nav::Album(id.clone())),
-        });
-        let pins = std::iter::once(Nav::Home).chain(pins);
-        let library = [
-            Nav::RecentlyAdded,
-            Nav::Artists,
-            Nav::Albums,
-            Nav::Songs,
-            Nav::Playlists,
-        ];
-        let playlists = self
-            .lib
-            .playlists
-            .iter()
-            .map(|list| Nav::Playlist(list.id.clone()));
-        pins.chain(library).chain(playlists).collect()
+    /// Every sidebar row, top to bottom, by its key and the view it shows: pins, the library,
+    /// then playlists. A pinned playlist has two rows, one under Pins and one under Playlists.
+    pub fn side_order(&self) -> Vec<(String, Nav)> {
+        let mut rows = vec![("nav-Home".to_owned(), Nav::Home)];
+        for pin in &self.prefs.pins {
+            match pin {
+                Pin::Playlist(id) if self.lib.playlist(id).is_some() => {
+                    rows.push((format!("pin-{id}"), Nav::Playlist(id.clone())))
+                }
+                Pin::Album(id) if self.lib.album(id).is_some() => {
+                    rows.push((format!("pin-{id}"), Nav::Album(id.clone())))
+                }
+                _ => {}
+            }
+        }
+        for (label, nav) in [
+            ("Recently Added", Nav::RecentlyAdded),
+            ("Artists", Nav::Artists),
+            ("Albums", Nav::Albums),
+            ("Songs", Nav::Songs),
+        ] {
+            rows.push((format!("nav-{label}"), nav));
+        }
+        if !self.lib.playlists.is_empty() {
+            rows.push(("nav-All Playlists".to_owned(), Nav::Playlists));
+        }
+        for list in &self.lib.playlists {
+            rows.push((
+                format!("playlist-{}", list.id),
+                Nav::Playlist(list.id.clone()),
+            ));
+        }
+        rows
     }
 
-    /// Moves the sidebar selection up or down a row and shows that view.
-    fn side_step(&mut self, by: isize) {
+    /// The key of the one sidebar row that shows as selected: the row the user went to, while
+    /// it still shows the page on screen, else the first row that shows it. None while
+    /// searching or on a page with no row.
+    pub fn side_selected(&self) -> Option<String> {
+        if self.query().is_some() {
+            return None;
+        }
         let order = self.side_order();
-        let at = order.iter().position(|nav| *nav == self.nav);
+        let chosen = self.side_key.as_ref().filter(|key| {
+            order
+                .iter()
+                .any(|(row, nav)| row == *key && *nav == self.nav)
+        });
+        chosen.cloned().or_else(|| {
+            order
+                .into_iter()
+                .find(|(_, nav)| *nav == self.nav)
+                .map(|(key, _)| key)
+        })
+    }
+
+    /// Moves the sidebar selection up or down a row, shows that view and keeps the row in
+    /// view.
+    fn side_step(&mut self, by: isize, tx: &mut Tx) {
+        let order = self.side_order();
+        let at = self
+            .side_selected()
+            .and_then(|key| order.iter().position(|(row, _)| *row == key));
         let to = match at {
             Some(at) => at
                 .saturating_add_signed(by)
                 .min(order.len().saturating_sub(1)),
             None => 0,
         };
-        if let Some(nav) = order.get(to).filter(|nav| **nav != self.nav) {
-            self.go(nav.clone());
-            self.side_active = true;
+        let Some((key, nav)) = order.get(to).cloned() else {
+            return;
+        };
+        // The same playlist pinned and listed: the selection moves, the page stays.
+        if nav != self.nav || self.query().is_some() {
+            self.go(nav);
         }
+        self.side_key = Some(key.clone());
+        self.side_active = true;
+        tx.scroll_into_view(key);
     }
 
     /// The search text changed: the library answers at once, the catalogue a moment later.
@@ -1322,6 +1537,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
         Key::Command('f') => tx.focus("search", false),
+        Key::Command('n') => s.start_new_playlist(Vec::new(), tx),
         Key::Command('[') => s.go_back(),
         Key::Command(']') => s.go_forward(),
         Key::Escape => {
@@ -1334,8 +1550,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.refresh();
             tx.blur();
         }
-        Key::Down if s.side_active => s.side_step(1),
-        Key::Up if s.side_active => s.side_step(-1),
+        Key::Down if s.side_active => s.side_step(1, tx),
+        Key::Up if s.side_active => s.side_step(-1, tx),
         Key::Down => s.select_by(1, tx),
         Key::Up => s.select_by(-1, tx),
         Key::Enter => match s.selected {
@@ -1349,7 +1565,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The client catalogue searches share, so tokens and the storefront are fetched once.
-fn catalog_client() -> &'static api::Client {
+pub(crate) fn catalog_client() -> &'static api::Client {
     static CLIENT: std::sync::OnceLock<api::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(api::Client::new)
 }

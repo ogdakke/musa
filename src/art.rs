@@ -3,10 +3,13 @@
 //! exactly what the view mounts gets loaded.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a cover that failed to download waits before it is asked for again.
+const RETRY: Duration = Duration::from_secs(30);
 
 use rune::{Image, ImageCache};
 
@@ -73,15 +76,34 @@ type Key = (u64, Size);
 
 /// FNV-1a. The disk cache names files by this, so it has to give the same answer in every build.
 fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    hash_more(0xcbf2_9ce4_8422_2325, text.as_bytes())
 }
 
-/// User-uploaded playlist covers come as signed URLs whose query changes on every sync. The path
-/// alone identifies the image.
+/// FNV-1a over more bytes, from where [`hash`] left off.
+fn hash_more(h: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// An image's key: its URL without the signing, which changes on every sync, hashed in place
+/// since covers are looked up every frame. A cover the user uploaded is signed for S3
+/// (`X-Amz-*`); a cover Apple drew for a playlist is signed with `signature`, and its colours
+/// and title are the rest of its query, so that stays: every drawn cover has the same path.
 fn key(url: &str, size: Size) -> Key {
-    (hash(url.split('?').next().unwrap_or(url)), size)
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut h = hash(path);
+    let mut first = true;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let name = pair.split('=').next().unwrap_or(pair);
+        if name == "signature" || name.starts_with("X-Amz-") {
+            continue;
+        }
+        h = hash_more(h, if first { b"?" } else { b"&" });
+        h = hash_more(h, pair.as_bytes());
+        first = false;
+    }
+    (h, size)
 }
 
 struct Entry {
@@ -155,8 +177,9 @@ pub struct Art {
     cache: Option<ImageCache>,
     dir: PathBuf,
     images: HashMap<Key, Entry>,
-    /// Requested and not landed yet, or failed. Either way, don't ask again.
-    asked: RefCell<HashSet<Key>>,
+    /// Requested and not landed yet (`None`), or failed at a moment (`Some`). A failed image
+    /// is asked for again after `RETRY`, so covers come back once the network does.
+    asked: RefCell<HashMap<Key, Option<Instant>>>,
     bytes: usize,
     tick: Cell<u64>,
     queue: Arc<Queue>,
@@ -171,7 +194,7 @@ impl Art {
             cache: None,
             dir,
             images: HashMap::new(),
-            asked: RefCell::new(HashSet::new()),
+            asked: RefCell::new(HashMap::new()),
             bytes: 0,
             tick: Cell::new(0),
             queue: Arc::new(Queue {
@@ -239,8 +262,20 @@ impl Art {
             return;
         }
         let key = key(url, size);
-        if self.images.contains_key(&key) || !self.asked.borrow_mut().insert(key) {
+        if self.images.contains_key(&key) {
             return;
+        }
+        {
+            let mut asked = self.asked.borrow_mut();
+            let waiting = match asked.get(&key) {
+                Some(None) => true,
+                Some(Some(failed)) => failed.elapsed() < RETRY,
+                None => false,
+            };
+            if waiting {
+                return;
+            }
+            asked.insert(key, None);
         }
         let file = |px: u32| self.dir.join(format!("{:016x}-{px}", key.0));
         let job = match size.blur() {
@@ -276,6 +311,7 @@ impl Art {
     /// A worker finished `key`. On the UI thread: hands the file to the decoder.
     pub fn land(&mut self, key: Key, path: Option<PathBuf>, downloaded: bool) {
         let (Some(path), Some(cache)) = (path, &self.cache) else {
+            self.asked.borrow_mut().insert(key, Some(Instant::now()));
             return;
         };
         self.asked.borrow_mut().remove(&key);
@@ -394,6 +430,34 @@ fn download(agent: &ureq::Agent, url: &str, path: &std::path::Path) -> Option<()
 mod tests {
     use super::*;
 
+    #[test]
+    fn drawn_playlist_covers_differ_by_their_query_and_signing_is_ignored() {
+        let drawn = |c1: &str, t: &str, sig: &str| {
+            format!(
+                "https://is1-ssl.mzstatic.com/image/thumb/gen/1200x1200AM.PDCXS11.jpg?c1={c1}&c2=E21072&signature={sig}&t={t}&tc=000000&vkey=1"
+            )
+        };
+        assert_ne!(
+            key(&drawn("24B28F", "a2lycA", "x"), Size::Thumb),
+            key(&drawn("CCCCCC", "TGF0", "x"), Size::Thumb),
+            "two playlists, two covers"
+        );
+        assert_eq!(
+            key(&drawn("24B28F", "a2lycA", "one"), Size::Thumb),
+            key(&drawn("24B28F", "a2lycA", "two"), Size::Thumb),
+            "re-signed, the same cover"
+        );
+        let upload = "https://store-033.blobstore.apple.com/sq/94/02/image";
+        assert_eq!(
+            key(
+                &format!("{upload}?X-Amz-Date=1&X-Amz-Signature=abc"),
+                Size::Thumb
+            ),
+            key(upload, Size::Thumb),
+            "an uploaded cover keys by its path, as before"
+        );
+    }
+
     fn started() -> Art {
         let dir = std::env::temp_dir().join(format!("musa-art-test-{}", std::process::id()));
         let mut art = Art::new(dir);
@@ -421,8 +485,8 @@ mod tests {
     #[test]
     fn signed_urls_share_a_key_and_sizes_do_not() {
         assert_eq!(
-            key("https://a/b?sig=1", Size::Tile),
-            key("https://a/b?sig=2", Size::Tile)
+            key("https://a/b?X-Amz-Signature=1", Size::Tile),
+            key("https://a/b?X-Amz-Signature=2", Size::Tile)
         );
         assert_ne!(
             key("https://a/b", Size::Tile),

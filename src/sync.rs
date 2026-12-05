@@ -30,6 +30,9 @@ pub fn fetch_library(client: &Client) -> Result<Snapshot, Error> {
             albums: albums.join().expect("albums fetch panicked")?,
             playlists: playlists.join().expect("playlists fetch panicked")?,
             artists: artists.join().expect("artists fetch panicked")?,
+            // Apple lists them newest addition first.
+            in_added_order: true,
+            seen: Vec::new(),
         })
     })
 }
@@ -87,8 +90,10 @@ pub fn sync_playlist_tracks(
             jobs.into_iter().map(|job| job.join()).collect()
         });
         for (id, tracks) in batch.iter().zip(fetched) {
-            let Ok(tracks) = tracks else { continue };
-            store.replace_playlist_tracks(id, &tracks?)?;
+            // A playlist that fails stays stale and is asked for again next sync. It doesn't
+            // stop the others, or what the sync does after them.
+            let Ok(Ok(tracks)) = tracks else { continue };
+            store.replace_playlist_tracks(id, &tracks)?;
             done(id);
         }
     }
