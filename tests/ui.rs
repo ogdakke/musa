@@ -721,6 +721,41 @@ fn back_from_a_search_result_returns_to_the_results() {
 }
 
 #[test]
+fn a_pinned_playlist_selects_one_row_and_the_arrows_pass_both() {
+    let mut rt = runtime(library());
+    rt.update(|s, _| s.toggle_pin(&musa::Target::Playlist("p.1".into())));
+    rt.frame(1.0 / 60.0);
+    let press = |rt: &mut Runtime<State>, key: rune::Key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let selected = |rt: &Runtime<State>| rt.state.side_selected().unwrap_or_default();
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        selected(&rt),
+        "playlist-p.1",
+        "the row clicked, not its pin"
+    );
+    press(&mut rt, rune::Key::Up);
+    assert_eq!(selected(&rt), "nav-All Playlists");
+    press(&mut rt, rune::Key::Down);
+    assert_eq!(selected(&rt), "playlist-p.1");
+    rt.click("pin-p.1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(selected(&rt), "pin-p.1");
+    press(&mut rt, rune::Key::Down);
+    assert_eq!(
+        (selected(&rt), rt.state.nav.clone()),
+        ("nav-Recently Added".to_owned(), Nav::RecentlyAdded),
+        "down from the pin goes on down the sidebar"
+    );
+}
+
+#[test]
 fn back_and_forward_keep_where_each_page_was_scrolled() {
     let mut rt = runtime(library());
     go(&mut rt, Nav::Songs);

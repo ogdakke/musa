@@ -251,6 +251,9 @@ fn shell_over(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        // A row the arrow keys move to stays clear of the top bar and of the player, which
+        // both float over the page.
+        .scroll_margin(PLAYER_H + PLAYER_GAP + space::S2)
         // A page mounts at its top. One that Back or Forward returned to goes back to where
         // it was scrolled.
         .on_mount(move |s: &mut State, tx| match s.restore_scroll.take() {
@@ -511,6 +514,7 @@ fn side_head(t: &Theme, title: &str) -> El {
 
 /// A sidebar row. Selects on mouse down, and has no hover state.
 fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: Nav) -> El {
+    let chosen = key.clone();
     row()
         .key(key)
         .role("button")
@@ -530,8 +534,9 @@ fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: 
         .on_press_tx(move |s: &mut State, tx| {
             tx.instant();
             s.go(nav.clone());
-            // The arrow keys now move through the sidebar.
+            // The arrow keys now move through the sidebar, from this row.
             s.side_active = true;
+            s.side_key = Some(chosen.clone());
         })
         .child(lead)
         .child(
@@ -563,7 +568,9 @@ fn with_menu(row: El, target: Target) -> El {
 /// Sidebar: the search field, then Pins, Library and Playlists. The only navigation.
 fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
     let t = look.t;
-    let browsing = s.query().is_none();
+    // One row is selected, even when a pinned playlist shows under Pins and Playlists both.
+    let chosen = s.side_selected();
+    let picked = |key: &str| chosen.as_deref() == Some(key);
     let mut rows = col()
         .key("sidebar-rows")
         .w_full()
@@ -578,7 +585,7 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         "nav-Home".to_owned(),
         icon(&icons::HOME, size::ICON).color(t.accent),
         "Home",
-        browsing && s.nav == Nav::Home,
+        picked("nav-Home"),
         Nav::Home,
     ));
     // Pins first, as in Music. A pin whose album or playlist is gone is skipped.
@@ -610,7 +617,7 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
             rows = rows.child(side_head(t, "Pins"));
             pinned = true;
         }
-        let selected = browsing && s.nav == nav;
+        let selected = picked(&key);
         let lead = side_lead(s, t, art, &icons::PLAYLIST);
         rows = rows.child(with_menu(
             side_row(t, key, lead, name, selected, nav),
@@ -625,16 +632,10 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
     ];
     rows = rows.child(side_head(t, "Library"));
     for (label, glyph, nav) in library {
-        let selected = browsing && s.nav == nav;
+        let key = format!("nav-{label}");
+        let selected = picked(&key);
         let lead = icon(glyph, size::ICON).color(t.accent);
-        rows = rows.child(side_row(
-            t,
-            format!("nav-{label}"),
-            lead,
-            label,
-            selected,
-            nav,
-        ));
+        rows = rows.child(side_row(t, key, lead, label, selected, nav));
     }
     if !s.lib.playlists.is_empty() {
         rows = rows.child(side_head(t, "Playlists")).child(side_row(
@@ -642,26 +643,20 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
             "nav-All Playlists".to_owned(),
             icon(&icons::GRID, size::ICON).color(t.accent),
             "All Playlists",
-            browsing && s.nav == Nav::Playlists,
+            picked("nav-All Playlists"),
             Nav::Playlists,
         ));
     }
     for playlist in &s.lib.playlists {
         let nav = Nav::Playlist(playlist.id.clone());
-        let selected = browsing && s.nav == nav;
+        let key = format!("playlist-{}", playlist.id);
+        let selected = picked(&key);
         let lead = if matches!(playlist.name.as_str(), "Favorite Songs" | "Favourite Songs") {
             icon(&icons::STAR, size::ICON).color(t.accent)
         } else {
             side_lead(s, t, &playlist.artwork, &icons::PLAYLIST)
         };
-        let line = side_row(
-            t,
-            format!("playlist-{}", playlist.id),
-            lead,
-            &playlist.name,
-            selected,
-            nav,
-        );
+        let line = side_row(t, key, lead, &playlist.name, selected, nav);
         rows = rows.child(with_menu(line, Target::Playlist(playlist.id.clone())));
     }
     col()

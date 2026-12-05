@@ -228,6 +228,9 @@ pub struct State {
     pub online: bool,
     /// Whether the sidebar was used last, so the arrow keys move through it.
     pub side_active: bool,
+    /// The sidebar row the user went to, by key. A pinned playlist has two rows, and only the
+    /// one the user is on is selected.
+    pub side_key: Option<String>,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
     /// The pointer is on the scrubber: the player shows the times and a thicker bar.
@@ -298,6 +301,7 @@ impl State {
             search_seq: Arc::default(),
             online: false,
             side_active: false,
+            side_key: None,
             scrub: None,
             scrub_hover: false,
             beat: 0,
@@ -1221,42 +1225,85 @@ impl State {
         self.prefs.save();
     }
 
-    /// Every sidebar row's view, top to bottom: pins, the library, then playlists.
-    pub fn side_order(&self) -> Vec<Nav> {
-        let pins = self.prefs.pins.iter().filter_map(|pin| match pin {
-            Pin::Playlist(id) => self.lib.playlist(id).map(|_| Nav::Playlist(id.clone())),
-            Pin::Album(id) => self.lib.album(id).map(|_| Nav::Album(id.clone())),
-        });
-        let pins = std::iter::once(Nav::Home).chain(pins);
-        let library = [
-            Nav::RecentlyAdded,
-            Nav::Artists,
-            Nav::Albums,
-            Nav::Songs,
-            Nav::Playlists,
-        ];
-        let playlists = self
-            .lib
-            .playlists
-            .iter()
-            .map(|list| Nav::Playlist(list.id.clone()));
-        pins.chain(library).chain(playlists).collect()
+    /// Every sidebar row, top to bottom, by its key and the view it shows: pins, the library,
+    /// then playlists. A pinned playlist has two rows, one under Pins and one under Playlists.
+    pub fn side_order(&self) -> Vec<(String, Nav)> {
+        let mut rows = vec![("nav-Home".to_owned(), Nav::Home)];
+        for pin in &self.prefs.pins {
+            match pin {
+                Pin::Playlist(id) if self.lib.playlist(id).is_some() => {
+                    rows.push((format!("pin-{id}"), Nav::Playlist(id.clone())))
+                }
+                Pin::Album(id) if self.lib.album(id).is_some() => {
+                    rows.push((format!("pin-{id}"), Nav::Album(id.clone())))
+                }
+                _ => {}
+            }
+        }
+        for (label, nav) in [
+            ("Recently Added", Nav::RecentlyAdded),
+            ("Artists", Nav::Artists),
+            ("Albums", Nav::Albums),
+            ("Songs", Nav::Songs),
+        ] {
+            rows.push((format!("nav-{label}"), nav));
+        }
+        if !self.lib.playlists.is_empty() {
+            rows.push(("nav-All Playlists".to_owned(), Nav::Playlists));
+        }
+        for list in &self.lib.playlists {
+            rows.push((
+                format!("playlist-{}", list.id),
+                Nav::Playlist(list.id.clone()),
+            ));
+        }
+        rows
     }
 
-    /// Moves the sidebar selection up or down a row and shows that view.
-    fn side_step(&mut self, by: isize) {
+    /// The key of the one sidebar row that shows as selected: the row the user went to, while
+    /// it still shows the page on screen, else the first row that shows it. None while
+    /// searching or on a page with no row.
+    pub fn side_selected(&self) -> Option<String> {
+        if self.query().is_some() {
+            return None;
+        }
         let order = self.side_order();
-        let at = order.iter().position(|nav| *nav == self.nav);
+        let chosen = self.side_key.as_ref().filter(|key| {
+            order
+                .iter()
+                .any(|(row, nav)| row == *key && *nav == self.nav)
+        });
+        chosen.cloned().or_else(|| {
+            order
+                .into_iter()
+                .find(|(_, nav)| *nav == self.nav)
+                .map(|(key, _)| key)
+        })
+    }
+
+    /// Moves the sidebar selection up or down a row, shows that view and keeps the row in
+    /// view.
+    fn side_step(&mut self, by: isize, tx: &mut Tx) {
+        let order = self.side_order();
+        let at = self
+            .side_selected()
+            .and_then(|key| order.iter().position(|(row, _)| *row == key));
         let to = match at {
             Some(at) => at
                 .saturating_add_signed(by)
                 .min(order.len().saturating_sub(1)),
             None => 0,
         };
-        if let Some(nav) = order.get(to).filter(|nav| **nav != self.nav) {
-            self.go(nav.clone());
-            self.side_active = true;
+        let Some((key, nav)) = order.get(to).cloned() else {
+            return;
+        };
+        // The same playlist pinned and listed: the selection moves, the page stays.
+        if nav != self.nav || self.query().is_some() {
+            self.go(nav);
         }
+        self.side_key = Some(key.clone());
+        self.side_active = true;
+        tx.scroll_into_view(key);
     }
 
     /// The search text changed: the library answers at once, the catalogue a moment later.
@@ -1492,8 +1539,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.refresh();
             tx.blur();
         }
-        Key::Down if s.side_active => s.side_step(1),
-        Key::Up if s.side_active => s.side_step(-1),
+        Key::Down if s.side_active => s.side_step(1, tx),
+        Key::Up if s.side_active => s.side_step(-1, tx),
         Key::Down => s.select_by(1, tx),
         Key::Up => s.select_by(-1, tx),
         Key::Enter => match s.selected {
