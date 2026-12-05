@@ -1,4 +1,8 @@
+mod api;
+mod model;
 mod musickit;
+mod store;
+mod sync;
 mod view;
 
 use musickit::AuthStatus;
@@ -79,6 +83,37 @@ fn auth_cli(request: bool) {
     }
 }
 
+fn sync_cli() -> Result<(), sync::SyncError> {
+    use std::time::Instant;
+    let client = api::Client::new();
+    let mut store = store::Store::open(&sync::cache_path())?;
+    let start = Instant::now();
+    let library = sync::sync_library(&client, &mut store)?;
+    println!(
+        "library: {} songs, {} albums, {} playlists, {} artists in {:?}",
+        library.songs.len(),
+        library.albums.len(),
+        library.playlists.len(),
+        library.artists.len(),
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let mut count = 0;
+    sync::sync_playlist_tracks(&client, &mut store, |_| count += 1)?;
+    println!(
+        "playlist tracks: {count} playlists in {:?}",
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let read = store.snapshot()?;
+    println!(
+        "cache read: {} songs in {:?}",
+        read.songs.len(),
+        start.elapsed()
+    );
+    Ok(())
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -96,6 +131,29 @@ fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
 }
 
 fn main() {
+    // `--api /v1/...` prints the response to one API request. A development tool.
+    if let (Some("--api"), Some(path)) =
+        (std::env::args().nth(1).as_deref(), std::env::args().nth(2))
+    {
+        std::thread::spawn(move || {
+            match api::Client::new().get(&path) {
+                Ok(body) => println!("{body}"),
+                Err(err) => println!("FAILED: {err}"),
+            }
+            std::process::exit(0);
+        });
+        musickit::run_main_loop();
+    }
+    // `--sync` fills the cache from Apple Music and prints what it took. A development tool.
+    if std::env::args().nth(1).as_deref() == Some("--sync") {
+        std::thread::spawn(|| {
+            if let Err(err) = sync_cli() {
+                println!("FAILED: {err}");
+            }
+            std::process::exit(0);
+        });
+        musickit::run_main_loop();
+    }
     if let Some(mode @ ("--auth-check" | "--auth-request")) = std::env::args().nth(1).as_deref() {
         let request = mode == "--auth-request";
         std::thread::spawn(move || {

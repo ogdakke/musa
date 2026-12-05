@@ -1,0 +1,8 @@
+#!/bin/sh
+# Prints the response to one Apple Music API request, using the signed bundle's tokens.
+#   scripts/api '/v1/me/library/songs?limit=2'
+set -eu
+cd "$(dirname "$0")/.."
+out=$(mktemp)
+open -W -n target/Musa.app --stdout "$out" --stderr "$out" --args --api "$1"
+cat "$out"; rm -f "$out"

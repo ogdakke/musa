@@ -1,0 +1,346 @@
+//! Apple Music REST client. Blocking: call it from task threads, never the UI thread.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::model::{Album, Artist, Playlist, Song};
+use crate::musickit::{self, Tokens};
+
+/// The most items one library request returns.
+const PAGE: usize = 100;
+/// Requests in flight while paging. Apple's rate limit is unpublished and shared by every user of
+/// the app, so stay modest.
+const PARALLEL: usize = 4;
+
+const BASE: &str = "https://api.music.apple.com";
+
+#[derive(Debug)]
+pub enum Error {
+    /// MusicKit wouldn't give us tokens.
+    Auth(String),
+    /// The request never got an answer.
+    Network(String),
+    /// Apple answered with a failure status.
+    Status(u16, String),
+    /// The body wasn't the JSON we expected.
+    Decode(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auth(e) => write!(f, "sign-in failed: {e}"),
+            Self::Network(e) => write!(f, "network: {e}"),
+            Self::Status(code, body) => write!(f, "Apple Music answered {code}: {body}"),
+            Self::Decode(e) => write!(f, "unexpected response: {e}"),
+        }
+    }
+}
+
+pub struct Client {
+    agent: ureq::Agent,
+    tokens: Mutex<Option<Tokens>>,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build();
+        Self {
+            agent: config.into(),
+            tokens: Mutex::new(None),
+        }
+    }
+
+    fn tokens(&self, refresh: bool) -> Result<Tokens, Error> {
+        let mut slot = self.tokens.lock().unwrap();
+        if refresh || slot.is_none() {
+            *slot = Some(musickit::tokens(refresh).map_err(Error::Auth)?);
+        }
+        Ok(slot.clone().unwrap())
+    }
+
+    /// GETs `path` (starting with `/v1/`, as the API's own `next` links do) and returns the body.
+    /// Refetches tokens once on 401 or 403, and waits out 429s.
+    pub fn get(&self, path: &str) -> Result<String, Error> {
+        let url = format!("{BASE}{path}");
+        let mut refreshed = false;
+        let mut waits = 0;
+        loop {
+            let tokens = self.tokens(refreshed)?;
+            let mut response = self
+                .agent
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", tokens.developer))
+                .header("Music-User-Token", &tokens.user)
+                .call()
+                .map_err(|e| Error::Network(e.to_string()))?;
+            let status = response.status().as_u16();
+            let body = response
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| Error::Network(e.to_string()))?;
+            match status {
+                200..=299 => return Ok(body),
+                401 | 403 if !refreshed => refreshed = true,
+                429 if waits < 5 => {
+                    waits += 1;
+                    std::thread::sleep(Duration::from_millis(500 << waits));
+                }
+                _ => return Err(Error::Status(status, body)),
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Page<A> {
+    #[serde(default = "Vec::new")]
+    data: Vec<Resource<A>>,
+    meta: Option<Meta>,
+}
+
+#[derive(Deserialize)]
+struct Meta {
+    total: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Resource<A> {
+    id: String,
+    attributes: Option<A>,
+    relationships: Option<Relationships>,
+}
+
+#[derive(Deserialize)]
+struct Relationships {
+    albums: Option<Related>,
+}
+
+#[derive(Deserialize)]
+struct Related {
+    #[serde(default)]
+    data: Vec<Ref>,
+}
+
+#[derive(Deserialize)]
+struct Ref {
+    id: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Artwork {
+    url: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PlayParams {
+    catalog_id: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SongAttrs {
+    name: String,
+    artist_name: String,
+    album_name: String,
+    duration_in_millis: u32,
+    track_number: u32,
+    disc_number: u32,
+    genre_names: Vec<String>,
+    release_date: String,
+    artwork: Artwork,
+    play_params: PlayParams,
+    content_rating: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AlbumAttrs {
+    name: String,
+    artist_name: String,
+    artwork: Artwork,
+    date_added: String,
+    release_date: String,
+    track_count: u32,
+    genre_names: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Description {
+    standard: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PlaylistAttrs {
+    name: String,
+    artwork: Artwork,
+    description: Description,
+    can_edit: bool,
+    date_added: String,
+    last_modified_date: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ArtistAttrs {
+    name: String,
+}
+
+fn first(mut names: Vec<String>) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        names.swap_remove(0)
+    }
+}
+
+fn song(r: Resource<SongAttrs>) -> Option<Song> {
+    let a = r.attributes?;
+    let album_id = r
+        .relationships
+        .and_then(|rel| rel.albums)
+        .and_then(|al| al.data.into_iter().next());
+    Some(Song {
+        id: r.id,
+        name: a.name,
+        artist: a.artist_name,
+        album: a.album_name,
+        album_id: album_id.map(|al| al.id).unwrap_or_default(),
+        duration_ms: a.duration_in_millis,
+        track_no: a.track_number,
+        disc_no: a.disc_number,
+        genre: first(a.genre_names),
+        release_date: a.release_date,
+        artwork: a.artwork.url,
+        catalog_id: a.play_params.catalog_id,
+        explicit: a.content_rating == "explicit",
+    })
+}
+
+fn album(r: Resource<AlbumAttrs>) -> Option<Album> {
+    let a = r.attributes?;
+    Some(Album {
+        id: r.id,
+        name: a.name,
+        artist: a.artist_name,
+        artwork: a.artwork.url,
+        date_added: a.date_added,
+        release_date: a.release_date,
+        track_count: a.track_count,
+        genre: first(a.genre_names),
+    })
+}
+
+fn playlist(r: Resource<PlaylistAttrs>) -> Option<Playlist> {
+    let a = r.attributes?;
+    Some(Playlist {
+        id: r.id,
+        name: a.name,
+        artwork: a.artwork.url,
+        description: a.description.standard,
+        can_edit: a.can_edit,
+        date_added: a.date_added,
+        last_modified: a.last_modified_date,
+    })
+}
+
+impl Client {
+    fn page<A: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &str,
+        offset: usize,
+    ) -> Result<Page<A>, Error> {
+        let body = self.get(&format!("{path}?limit={PAGE}&offset={offset}{query}"))?;
+        serde_json::from_str(&body).map_err(|e| Error::Decode(format!("{path}: {e}")))
+    }
+
+    /// Every item of a paged collection, in the API's order. Pages by offset, in parallel: the
+    /// API's own `next` links drop the rest of the query string.
+    fn all<A, T>(
+        &self,
+        path: &str,
+        query: &str,
+        map: fn(Resource<A>) -> Option<T>,
+    ) -> Result<Vec<T>, Error>
+    where
+        A: DeserializeOwned + Send,
+        T: Send,
+    {
+        let head: Page<A> = self.page(path, query, 0)?;
+        let total = head
+            .meta
+            .as_ref()
+            .and_then(|m| m.total)
+            .unwrap_or(head.data.len());
+        let offsets: Vec<usize> = (PAGE..total).step_by(PAGE).collect();
+        let mut pages: Vec<Option<Result<Page<A>, Error>>> = offsets.iter().map(|_| None).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots = Mutex::new(&mut pages);
+        std::thread::scope(|scope| {
+            for _ in 0..PARALLEL.min(offsets.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&offset) = offsets.get(i) else { break };
+                        let page = self.page(path, query, offset);
+                        slots.lock().unwrap()[i] = Some(page);
+                    }
+                });
+            }
+        });
+        let mut out: Vec<T> = head.data.into_iter().filter_map(map).collect();
+        for page in pages {
+            out.extend(
+                page.expect("every offset was fetched")?
+                    .data
+                    .into_iter()
+                    .filter_map(map),
+            );
+        }
+        Ok(out)
+    }
+
+    pub fn library_songs(&self) -> Result<Vec<Song>, Error> {
+        self.all("/v1/me/library/songs", "&include=albums", song)
+    }
+
+    pub fn library_albums(&self) -> Result<Vec<Album>, Error> {
+        self.all("/v1/me/library/albums", "", album)
+    }
+
+    pub fn library_playlists(&self) -> Result<Vec<Playlist>, Error> {
+        self.all("/v1/me/library/playlists", "", playlist)
+    }
+
+    pub fn library_artists(&self) -> Result<Vec<Artist>, Error> {
+        self.all("/v1/me/library/artists", "", |r: Resource<ArtistAttrs>| {
+            Some(Artist {
+                id: r.id,
+                name: r.attributes?.name,
+            })
+        })
+    }
+
+    /// A playlist's tracks in playlist order. Apple answers 404 for an empty playlist.
+    pub fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Song>, Error> {
+        match self.all(
+            &format!("/v1/me/library/playlists/{playlist_id}/tracks"),
+            "",
+            song,
+        ) {
+            Err(Error::Status(404, _)) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+}
