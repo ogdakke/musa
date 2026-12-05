@@ -5,12 +5,13 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Align, Anim, Color, Cx, Drag, El, GrowthSpec, Icon, Key, Phase, ScrollSpec, SurfaceFit, col,
-    el, icon, row, text, text_input,
+    Align, Anim, Color, Cx, Drag, El, GrowthSpec, Icon, Key, Live, Phase, ScrollPos, ScrollSpec,
+    SurfaceFit, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, SortableItem, SortableList};
 
 use crate::art::Size;
+use crate::home::Kind;
 use crate::menus;
 use crate::model::Song;
 use crate::musickit::AuthStatus;
@@ -89,31 +90,35 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         track_page(s, look)
     } else {
         match &s.nav {
-            Nav::Songs | Nav::Album(_) | Nav::Playlist(_) => track_page(s, look),
+            Nav::Songs | Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_) => track_page(s, look),
+            Nav::Home => home_page(s, look, content_w),
             Nav::Artists => artist_grid(s, look, content_w),
             Nav::Playlists => playlist_grid(s, look, content_w),
             Nav::RecentlyAdded | Nav::Albums | Nav::Artist(_) => album_grid(s, look, content_w),
         }
     };
-    let mut panes = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(sidebar(s, look, cx.titlebar_inset()))
-        .child(el().w(1.0).h_full().fill(t.separator))
-        .child(col().grow(1.0).min_w(0.0).h_full().child(content));
+    // The sidebar runs the full height. The content scrolls under a frosted top bar and under
+    // the player, which floats over it.
+    let mut main = row().grow(1.0).min_w(0.0).h_full().child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(content)
+            .child(transport(s, look, content_w)),
+    );
     if s.queue_open {
-        panes = panes
+        main = main
             .child(el().w(1.0).h_full().fill(t.separator))
             .child(queue_panel(s, look));
     }
-    let body = col()
+    let body = row()
         .w_full()
         .h_full()
         .fill(t.bg_window)
-        .child(panes)
-        .child(el().w_full().h(1.0).fill(t.separator))
-        .child(transport(s, look));
+        .child(sidebar(s, look, cx.titlebar_inset()))
+        .child(el().w(1.0).h_full().fill(t.separator))
+        .child(main);
     // Menus are native. The layer is for the kit's own overlays.
     rune_kit::root(body, Vec::new())
 }
@@ -129,26 +134,92 @@ pub(crate) fn page_title(s: &State) -> String {
         Nav::Songs => "Songs".to_owned(),
         Nav::Playlists => "Playlists".to_owned(),
         Nav::Artist(name) => name.clone(),
-        Nav::Album(_) | Nav::Playlist(_) => String::new(),
+        Nav::Home => "Home".to_owned(),
+        Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_) => String::new(),
     }
 }
 
 /// The one large title of a view, above its list or grid.
-fn title_block(t: &Theme, title: String) -> El {
-    // The top of the window moves it, as a title bar would.
-    row()
+fn title_block(t: &Theme, title: String, under: Option<El>) -> El {
+    let block = col()
         .w_full()
         .px(space::S8)
         .pt(space::S6)
         .pb(space::S4)
-        .window_drag()
+        .gap(space::S1)
         .child(
             text(title)
                 .key("page-title")
                 .font(type_::LARGE_TITLE)
                 .color(t.text_primary)
                 .truncate(),
-        )
+        );
+    match under {
+        Some(under) => block.child(under),
+        None => block,
+    }
+}
+
+/// The top bar's height: the strip of the content area that drags the window.
+const BAR_H: f32 = 52.0;
+/// The floating player's height, and the gap under it.
+const PLAYER_H: f32 = 56.0;
+const PLAYER_GAP: f32 = space::S4;
+
+/// A page: `body` scrolls whole, under a bar along the top of the content area. The bar drags
+/// the window and holds the sort button and the filter, so they stay in reach. It is clear at
+/// rest and frosts over as the page scrolls under it.
+fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
+    let t = look.t;
+    let frost = Live::new(0.0_f32);
+    let follow = frost.clone();
+    let scroll = col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        // Room to scroll the last row clear of the player.
+        .pb(space::S6 + PLAYER_H + PLAYER_GAP)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset(move |at: ScrollPos| {
+            follow.set((at.offset[1] / 24.0).clamp(0.0, 1.0));
+        })
+        .child(body)
+        .scroll_bar(look.k);
+    let glass = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(20.0)
+        .fill(t.bg_window.alpha(0.72))
+        .live_opacity(&frost)
+        .child(
+            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(1.0)
+                .fill(t.separator),
+        );
+    let mut bar = row()
+        .key("top-bar")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(BAR_H)
+        .px(space::S8)
+        .gap(space::S3)
+        .center_y()
+        .window_drag()
+        .child(glass)
+        .child(el().grow(1.0));
+    if tools {
+        let sortable = s.query().is_some()
+            || matches!(
+                s.nav,
+                Nav::Songs | Nav::Albums | Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_)
+            );
+        if sortable {
+            bar = bar.child(sort_button(t));
+        }
+        bar = bar.child(filter_field(s, t));
+    }
+    col().w_full().grow(1.0).min_h(0.0).child(scroll).child(bar)
 }
 
 /// A square of artwork with its hairline, or the placeholder until the image is ready.
@@ -257,28 +328,6 @@ fn filter_field(s: &State, t: &Theme) -> El {
     .w(180.0)
 }
 
-/// The line above a list: what it holds on the left, the sort button and the filter on the
-/// right.
-fn tools(s: &State, t: &Theme, left: El) -> El {
-    let sortable =
-        s.query().is_some() || matches!(s.nav, Nav::Songs | Nav::Album(_) | Nav::Playlist(_));
-    let line = row()
-        .key("tools")
-        .w_full()
-        .px(space::S8)
-        .pb(space::S3)
-        .gap(space::S3)
-        .center_y()
-        .child(left)
-        .child(el().grow(1.0));
-    let line = if sortable {
-        line.child(sort_button(t))
-    } else {
-        line
-    };
-    line.child(filter_field(s, t))
-}
-
 /// The button beside the filter. It opens the sort menu under itself.
 fn sort_button(t: &Theme) -> El {
     icon_button(t, "sort-button", "Sort", &icons::SORT, Btn::Normal, false).on_press_tx(
@@ -375,6 +424,14 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
+    rows = rows.child(side_row(
+        t,
+        "nav-Home".to_owned(),
+        icon(&icons::HOME, size::ICON).color(t.accent),
+        "Home",
+        browsing && s.nav == Nav::Home,
+        Nav::Home,
+    ));
     // Pins first, as in Music. A pin whose album or playlist is gone is skipped.
     let mut pinned = false;
     for pin in &s.prefs.pins {
@@ -462,14 +519,14 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         .key("sidebar")
         .w(size::SIDEBAR)
         .h_full()
-        .px(space::S2)
         .pb(space::S2)
         .fill(t.bg_sidebar)
         // Room for the traffic lights. Dragging it moves the window.
         .child(el().w_full().h(titlebar_inset.max(40.0)).window_drag())
-        .child(search_field(s, t))
+        .child(row().w_full().px(space::S2).child(search_field(s, t)))
         .child(el().h(space::S2))
-        .child(rows.scroll_bar(look.k))
+        // The padding is inside the scrolling list, so its scroll bar sits at the edge.
+        .child(rows.px(space::S2).scroll_bar(look.k))
 }
 
 // ---------------------------------------------------------------- songs
@@ -504,7 +561,14 @@ fn tally(s: &State) -> String {
 
 /// Whether the track list is an album page: numbered rows, no artwork or album column.
 fn compact(s: &State) -> bool {
-    s.query().is_none() && matches!(s.nav, Nav::Album(_))
+    if s.query().is_some() {
+        return false;
+    }
+    match &s.nav {
+        Nav::Album(_) => true,
+        Nav::Remote(id) => s.home.item(id).is_some_and(|item| item.kind == Kind::Album),
+        _ => false,
+    }
 }
 
 pub fn row_height(s: &State) -> f32 {
@@ -734,7 +798,8 @@ fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El 
     };
     // A hairline above every row but the first. It goes next to a selected row, and under the
     // pointer. The element is always there, so selecting changes colours and nothing else.
-    let hairline = i > 0 && !selected && !(track && i > 0 && s.selected == Some(i - 1));
+    // The first row's hairline is the one under the column headings.
+    let hairline = (i > 0 || track) && !selected && !(track && i > 0 && s.selected == Some(i - 1));
     let rule = el()
         .pin(Some(space::S2), Some(0.0), Some(space::S2), None)
         .h(1.0)
@@ -884,8 +949,24 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
                 format!("Playlist · {}", tally(s)),
             )
         }
+        Nav::Remote(id) => {
+            let item = s.home.item(id)?;
+            let what = match item.kind {
+                Kind::Album => "Album",
+                Kind::Playlist => "Playlist",
+            };
+            let by = Some(item.by.clone()).filter(|by| !by.is_empty());
+            (
+                &item.artwork,
+                &item.name,
+                by,
+                format!("{what} · {}", tally(s)),
+            )
+        }
         _ => return None,
     };
+    // Only a library album's artist has a page to go to.
+    let linked = matches!(s.nav, Nav::Album(_));
     let shadow = |alpha: f32| Color {
         r: 0.0,
         g: 0.0,
@@ -906,19 +987,21 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
     );
     if let Some(artist) = artist {
         let name = artist.clone();
-        words = words.child(
-            text(artist)
-                .key("page-artist")
-                .role("link")
-                .font(type_::TITLE)
-                .color(t.accent)
-                .truncate()
+        let line = text(artist)
+            .key("page-artist")
+            .font(type_::TITLE)
+            .color(t.accent)
+            .truncate();
+        words = words.child(if linked {
+            line.role("link")
                 .press_on_down()
                 .on_press_tx(move |s: &mut State, tx| {
                     tx.instant();
                     s.go(Nav::Artist(name.clone()));
-                }),
-        );
+                })
+        } else {
+            line
+        });
     }
     words = words.child(
         text(facts.to_uppercase())
@@ -962,52 +1045,42 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
 fn track_page(s: &State, look: Look) -> El {
     let t = look.t;
     let count = s.track_count();
-    let mut page = col()
-        .key(format!("tracks-{}", s.page))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pb(space::S6)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    let on_page = s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_));
+    let key = format!("tracks-{}", s.page);
+    let on_page =
+        s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_));
     let filtering = !s.filter.text.trim().is_empty();
+    let title = |under: Option<El>| title_block(t, page_title(s), under);
     if count == 0 && !filtering {
-        if s.query().is_some() && !s.catalog.is_empty() {
-            let top = col().w_full().child(title_block(t, page_title(s)));
-            return pinned(
-                format!("tracks-{}", s.page),
-                top,
-                catalog_section(s, t),
-                look.k,
-            );
-        }
-        let message = match s.query() {
+        let body = match s.query() {
+            Some(_) if !s.catalog.is_empty() => col()
+                .w_full()
+                .child(title(None))
+                .child(catalog_section(s, t)),
             Some(query) => Message::new(
                 "No Results",
                 format!("Nothing in your library matches “{query}”."),
-            ),
-            None if on_page => Message::new("No Songs", "This playlist is empty.".to_owned()),
+            )
+            .build(t),
+            None if on_page => {
+                Message::new("No Songs", "This playlist is empty.".to_owned()).build(t)
+            }
             // An empty library during the first sync: draw the empty view, not a loading message.
-            None => return page.child(title_block(t, page_title(s))),
+            None => title(None),
         };
-        return page.child(message.build(t));
+        return shell(s, look, key, body, true);
     }
-    let tally = |t: &Theme, count: usize| {
-        text(self::count(count, "song"))
-            .font(type_::CALLOUT)
-            .color(t.text_secondary)
+    // An album or playlist page leads with its header, which already counts the songs.
+    let head = match hero(s, t, look.k.dark) {
+        Some(header) if on_page => header,
+        _ => title(Some(tally_of(t, count, "song"))),
     };
-    page = match hero(s, t, look.k.dark) {
-        Some(header) if on_page => page.child(header),
-        _ => page.child(title_block(t, page_title(s))),
-    };
-    // On an album or playlist page the header already counts the songs.
-    page = page.child(tools(s, t, if on_page { el() } else { tally(t, count) }));
     if count == 0 {
         let message = format!("Nothing here matches “{}”.", s.filter.text.trim());
-        return page.child(Message::new("No Results", message).build(t));
+        let body = col()
+            .w_full()
+            .child(head)
+            .child(Message::new("No Results", message).build(t));
+        return shell(s, look, key, body, true);
     }
     let rows = col()
         .key("track-rows")
@@ -1028,21 +1101,18 @@ fn track_page(s: &State, look: Look) -> El {
         .virtual_rows_version(s.rev);
     // The list runs wider than the text around it, so a row's highlight has room.
     let inset = space::S8 - space::S2;
-    if on_page {
-        // An album or playlist page scrolls whole, cover and all.
-        let list = col().w_full().px(inset).child(song_head(s, t)).child(rows);
-        return page.child(list).scroll_bar(look.k);
-    }
-    let top = col()
-        .w_full()
-        .child(title_block(t, page_title(s)))
-        .child(tools(s, t, tally(t, count)))
-        .child(col().w_full().px(inset).child(song_head(s, t)));
-    let mut body = col().w_full().child(col().w_full().px(inset).child(rows));
+    let mut body = col().w_full().child(head).child(
+        col()
+            .w_full()
+            .px(inset)
+            // The headings stop under the top bar, so a sort is always one click away.
+            .child(song_head(s, t).fill(t.bg_window).sticky_top(BAR_H))
+            .child(rows),
+    );
     if s.query().is_some() && !s.catalog.is_empty() {
         body = body.child(catalog_section(s, t));
     }
-    pinned(format!("tracks-{}", s.page), top, body, look.k)
+    shell(s, look, key, body, true)
 }
 
 /// Search results from the Apple Music catalogue, under the library's own.
@@ -1060,28 +1130,6 @@ fn catalog_section(s: &State, t: &Theme) -> El {
         list = list.child(song_line(s, t, song, Target::Catalog(i), i));
     }
     list
-}
-
-/// A page whose `top` stays put while `body` scrolls under it, so the title, the sort and the
-/// filter are always in reach.
-fn pinned(key: String, top: El, body: El, k: &Kit) -> El {
-    let scroll = col()
-        .key(key)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pb(space::S6)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(body)
-        .scroll_bar(k);
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(top.window_drag())
-        .child(scroll)
 }
 
 // ---------------------------------------------------------------- grids
@@ -1316,19 +1364,17 @@ fn grid_page(
     build: fn(&State, &Theme, usize, f32) -> El,
 ) -> El {
     let t = look.t;
-    let top = col()
-        .w_full()
-        .child(title_block(t, page_title(s)))
-        .child(tools(s, t, left));
+    let top = title_block(t, page_title(s), Some(left));
     let page = format!("grid-{}", s.page);
     if count == 0 {
         let filter = s.filter.text.trim();
         let body = if filter.is_empty() {
-            el()
+            top
         } else {
-            Message::new("No Results", format!("Nothing here matches “{filter}”.")).build(t)
+            let message = Message::new("No Results", format!("Nothing here matches “{filter}”."));
+            col().w_full().child(top).child(message.build(t))
         };
-        return pinned(page, top, body, look.k);
+        return shell(s, look, page, body, true);
     }
     let (columns, side) = grid_columns(content_w - 2.0 * space::S8);
     let grid = col()
@@ -1344,7 +1390,11 @@ fn grid_page(
         .virtual_grid_cols(columns)
         // Resizing changes the tile size, so the tiles are rebuilt with the width.
         .virtual_rows_version((s.rev, side.to_bits()));
-    pinned(page, top, col().w_full().px(space::S8).child(grid), look.k)
+    let body = col()
+        .w_full()
+        .child(top)
+        .child(col().w_full().px(space::S8).child(grid));
+    shell(s, look, page, body, true)
 }
 
 fn tally_of(t: &Theme, n: usize, noun: &str) -> El {
@@ -1365,6 +1415,60 @@ fn album_grid(s: &State, look: Look, content_w: f32) -> El {
         None => format!("gone-{i}"),
     };
     grid_page(s, look, content_w, left, s.grid.len(), key, album_tile)
+}
+
+/// Home: Apple Music's recommendations as shelves. Each is a `headline` over one row of tiles,
+/// as many as fit, with `space-10` between shelves. All of it comes from the cache.
+fn home_page(s: &State, look: Look, content_w: f32) -> El {
+    let t = look.t;
+    let top = title_block(t, page_title(s), None);
+    let page = format!("home-{}", s.page);
+    if s.home.shelves.is_empty() {
+        let message = "Home fills in the next time Musa syncs with Apple Music.".to_owned();
+        let body = col()
+            .w_full()
+            .child(top)
+            .child(Message::new("Nothing Here Yet", message).build(t));
+        return shell(s, look, page, body, false);
+    }
+    let (columns, side) = grid_columns(content_w - 2.0 * space::S8);
+    let mut shelves = col().key("home").w_full().px(space::S8).gap(space::S10);
+    for (n, shelf) in s.home.shelves.iter().enumerate() {
+        let mut tiles = row().w_full().gap(space::S4);
+        for item in shelf.items.iter().take(columns) {
+            let spec = Tile {
+                // The same album can sit on two shelves.
+                key: format!("{n}-{}", item.id),
+                title: &item.name,
+                sub: Some(item.by.clone()),
+                art: &item.artwork,
+                round: false,
+                nav: Nav::Remote(item.id.clone()),
+                target: Some(Target::Remote(item.id.clone())),
+            };
+            tiles = tiles.child(tile(s, t, spec, side));
+        }
+        shelves = shelves.child(
+            col()
+                .key(format!("shelf-{n}"))
+                .w_full()
+                .gap(space::S3)
+                .child(
+                    text(shelf.title.clone())
+                        .font(type_::HEADLINE)
+                        .color(t.text_primary)
+                        .truncate(),
+                )
+                .child(tiles),
+        );
+    }
+    shell(
+        s,
+        look,
+        page,
+        col().w_full().child(top).child(shelves),
+        false,
+    )
 }
 
 /// Artists as round tiles. Apple gives a library artist no picture, so each shows the cover of
@@ -1720,13 +1824,7 @@ fn scrub(s: &mut State, slide: Slide) {
 /// The now-playing well: artwork flush left, the title between the two times, artist and
 /// album under it, the scrubber along the bottom. With nothing playing, one note glyph.
 fn well(s: &State, t: &Theme) -> El {
-    let well = row()
-        .key("now-playing")
-        .w_full()
-        .max_w(520.0)
-        .h(BAR_ART)
-        .radius(radius::MD)
-        .fill(t.fill_control);
+    let well = row().key("now-playing").grow(1.0).min_w(0.0).h(BAR_ART);
     let player = &s.player;
     let Some(song) = player.current() else {
         return well
@@ -1787,18 +1885,20 @@ fn well(s: &State, t: &Theme) -> El {
         .child(line)
         .child(sub)
         .child(slider(t, "scrubber", "Position", fraction, 10.0, scrub).mb(-1.0));
-    let cover = artwork(s, t, &song.artwork, Size::Thumb, BAR_ART, 0.0).corners([
-        radius::MD,
-        0.0,
-        0.0,
-        radius::MD,
-    ]);
-    well.child(cover).child(body)
+    let cover = artwork(s, t, &song.artwork, Size::Thumb, BAR_ART, radius::SM);
+    // A right-click on what is playing opens its menu, with "Show in".
+    well.child(cover)
+        .child(body)
+        .on_secondary_press(|s: &mut State, at, tx| {
+            tx.instant();
+            menus::open(s, Target::Playing, at, tx);
+        })
 }
 
-/// TransportBar: controls on the left, the now-playing well in the middle, Playing Next on the
-/// right. `size-transport` tall on `bg-bar`. It never hides or scrolls.
-fn transport(s: &State, look: Look) -> El {
+/// The player: a capsule of glass floating over the bottom of the content area, with the
+/// controls, the now-playing well and Playing Next. The page scrolls under it. This is the
+/// user's choice over the design system's fixed TransportBar. The controls inside follow it.
+fn transport(s: &State, look: Look, content_w: f32) -> El {
     let t = look.t;
     let player = &s.player;
     let idle = player.current().is_none();
@@ -1826,8 +1926,6 @@ fn transport(s: &State, look: Look) -> El {
     };
     let controls = row()
         .key("controls")
-        .grow(1.0)
-        .min_w(0.0)
         .gap(space::S1)
         .center_y()
         .child(act(
@@ -1885,24 +1983,37 @@ fn transport(s: &State, look: Look) -> El {
             s.rev += 1;
         },
     );
+    let width = (content_w - 2.0 * space::S6).clamp(360.0, 720.0);
+    let shade = |alpha: f32| Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: alpha,
+    };
+    let dark = look.k.dark;
     row()
         .key("transport")
-        .w_full()
-        .h(size::TRANSPORT)
-        .px(space::S4)
-        .gap(space::S4)
-        .center_y()
-        .fill(t.bg_bar)
-        .child(controls)
-        .child(row().grow(2.2).min_w(0.0).center().child(well(s, t)))
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .justify_end()
-                .center_y()
-                .child(queue),
+        .pin(
+            Some(((content_w - width) / 2.0).max(0.0)),
+            None,
+            None,
+            Some(PLAYER_GAP),
         )
+        .w(width)
+        .h(PLAYER_H)
+        .px(space::S3)
+        .gap(space::S3)
+        .center_y()
+        .radius(PLAYER_H / 2.0)
+        // Glass: the page blurred behind a translucent `bg-raised`, with `shadow-menu`.
+        .backdrop_blur(24.0)
+        .fill(t.bg_raised.alpha(0.72))
+        .border(1.0, t.separator)
+        .shadow(10.0, 30.0, shade(if dark { 0.5 } else { 0.18 }))
+        .shadow(2.0, 6.0, shade(if dark { 0.3 } else { 0.08 }))
+        .child(controls)
+        .child(well(s, t))
+        .child(queue)
 }
 
 /// The queue: now playing, what the user queued, the rest of the list, then history.

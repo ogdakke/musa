@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::home::{Item, Kind, Shelf};
 use crate::model::{Album, Artist, Playlist, Song};
 use crate::musickit::{self, Tokens};
 
@@ -380,6 +381,67 @@ impl Client {
             serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
         let found = body.results.songs.map(|page| page.data).unwrap_or_default();
         Ok(found
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
+    }
+
+    /// The account's recommendations as shelves of albums and playlists. Stations are left
+    /// out: Musa can't play them yet.
+    pub fn recommendations(&self) -> Result<Vec<Shelf>, Error> {
+        let body: serde_json::Value =
+            serde_json::from_str(&self.get("/v1/me/recommendations?limit=30")?)
+                .map_err(|e| Error::Decode(e.to_string()))?;
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        let shelves = body["data"].as_array().map_or(&[][..], Vec::as_slice);
+        Ok(shelves
+            .iter()
+            .filter_map(|shelf| {
+                let items: Vec<Item> = shelf["relationships"]["contents"]["data"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|item| {
+                        let attrs = &item["attributes"];
+                        let (kind, by) = match item["type"].as_str()? {
+                            "albums" => (Kind::Album, &attrs["artistName"]),
+                            "playlists" => (Kind::Playlist, &attrs["curatorName"]),
+                            _ => return None,
+                        };
+                        Some(Item {
+                            kind,
+                            id: text(&item["id"]),
+                            name: text(&attrs["name"]),
+                            by: text(by),
+                            artwork: text(&attrs["artwork"]["url"]),
+                        })
+                    })
+                    .take(crate::home::SHELF_ITEMS)
+                    .collect();
+                let title = text(&shelf["attributes"]["title"]["stringForDisplay"]);
+                (!items.is_empty() && !title.is_empty()).then_some(Shelf { title, items })
+            })
+            .collect())
+    }
+
+    /// The songs of an album or a playlist in the catalogue, in its order. A playlist gives
+    /// its first hundred.
+    pub fn catalog_tracks(&self, kind: Kind, id: &str) -> Result<Vec<Song>, Error> {
+        let (group, limit) = match kind {
+            Kind::Album => ("albums", 300),
+            Kind::Playlist => ("playlists", 100),
+        };
+        let path = format!(
+            "/v1/catalog/{}/{group}/{id}/tracks?limit={limit}",
+            self.storefront()?
+        );
+        let page: Page<SongAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page
+            .data
             .into_iter()
             .filter_map(song)
             .map(|mut song| {

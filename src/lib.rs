@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod art;
+pub mod home;
 pub mod library;
 pub mod menus;
 pub mod model;
@@ -38,8 +39,12 @@ pub enum Account {
 }
 
 /// What the main pane shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Nav {
+    /// Apple Music's recommendations.
+    Home,
+    /// An album or a playlist from Home, by catalogue id.
+    Remote(String),
     RecentlyAdded,
     Artists,
     Albums,
@@ -60,6 +65,8 @@ pub enum Tracks {
     Songs(Vec<u32>),
     /// Indices into one playlist's own track list.
     Playlist { id: String, order: Vec<u32> },
+    /// Indices into the tracks of an album or playlist from Home.
+    Remote { id: String, order: Vec<u32> },
 }
 
 /// What a right-click menu acts on.
@@ -71,8 +78,12 @@ pub enum Target {
     Catalog(usize),
     /// A playlist, by id.
     Playlist(String),
+    /// An album or a playlist from Home, by catalogue id.
+    Remote(String),
     /// An album, by id.
     Album(String),
+    /// The song that is playing.
+    Playing,
 }
 
 /// One row of the queue panel.
@@ -94,6 +105,7 @@ pub enum QueueHead {
 pub struct State {
     pub account: Account,
     pub lib: Library,
+    pub home: home::Home,
     pub nav: Nav,
     pub search: TextEdit,
     /// Narrows the list on screen. Cleared on leaving the view.
@@ -146,6 +158,7 @@ impl State {
             auth,
             prefs,
             player,
+            home,
         } = boot;
         let account = match auth {
             AuthStatus::Authorized => Account::Connected,
@@ -154,6 +167,7 @@ impl State {
         let mut state = Self {
             account,
             lib,
+            home,
             nav: Nav::RecentlyAdded,
             search: TextEdit::new(""),
             filter: TextEdit::new(""),
@@ -209,6 +223,7 @@ impl State {
             (Some(_), _) => "search".to_owned(),
             (None, Nav::Playlist(id)) => format!("playlist:{id}"),
             (None, Nav::Album(_)) => "album".to_owned(),
+            (None, Nav::Remote(_)) => "remote".to_owned(),
             (None, _) => "songs".to_owned(),
         }
     }
@@ -314,6 +329,18 @@ impl State {
                     order,
                 }
             }
+            (None, Nav::Remote(id)) => {
+                let tracks = self.home.tracks_of(id);
+                let mut order = all(tracks.len());
+                order.retain(|&i| library::song_matches(&tracks[i as usize], &words));
+                if let Some(sort) = sort {
+                    library::sort_tracks(&mut order, tracks, sort);
+                }
+                Tracks::Remote {
+                    id: id.clone(),
+                    order,
+                }
+            }
             (None, _) => Tracks::Songs(Vec::new()),
         };
         let albums = |mut indices: Vec<u32>, sort: Option<AlbumSort>| {
@@ -339,7 +366,7 @@ impl State {
     pub fn track_count(&self) -> usize {
         match &self.tracks {
             Tracks::Songs(indices) => indices.len(),
-            Tracks::Playlist { order, .. } => order.len(),
+            Tracks::Playlist { order, .. } | Tracks::Remote { order, .. } => order.len(),
         }
     }
 
@@ -348,7 +375,7 @@ impl State {
         match &self.tracks {
             Tracks::Songs(indices) => indices.get(i).map_or("", |&song| self.lib.song_added(song)),
             // Apple gives no date for a playlist track.
-            Tracks::Playlist { .. } => "",
+            Tracks::Playlist { .. } | Tracks::Remote { .. } => "",
         }
     }
 
@@ -360,6 +387,7 @@ impl State {
                 .playlist_tracks
                 .get(id)?
                 .get(*order.get(i)? as usize),
+            Tracks::Remote { id, order } => self.home.tracks_of(id).get(*order.get(i)? as usize),
         }
     }
 
@@ -368,6 +396,8 @@ impl State {
         match target {
             Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
             Target::Catalog(i) => self.catalog.get(*i).cloned().into_iter().collect(),
+            Target::Remote(id) => self.home.tracks_of(id).to_vec(),
+            Target::Playing => self.player.current().cloned().into_iter().collect(),
             Target::Playlist(id) => self
                 .lib
                 .playlist_tracks
@@ -412,18 +442,79 @@ impl State {
                 .playlist(id)
                 .map(|list| list.name.clone())
                 .unwrap_or_default(),
+            Nav::Remote(id) => self
+                .home
+                .item(id)
+                .map(|item| item.name.clone())
+                .unwrap_or_default(),
             _ => view::page_title(self),
         };
+        // Search results come and go, so there is nothing to show the song in later.
+        self.set_playing_from(self.query().is_none().then(|| self.nav.clone()));
         self.player.play_list(songs, start, source);
+    }
+
+    /// Remembers the list playback started from, for "Show in".
+    fn set_playing_from(&mut self, nav: Option<Nav>) {
+        if self.prefs.playing_from != nav {
+            self.prefs.playing_from = nav;
+            self.prefs.save();
+        }
+    }
+
+    /// The list the playing song came from, if it can still be shown.
+    pub fn playing_from(&self) -> Option<&Nav> {
+        self.player.current()?;
+        self.prefs.playing_from.as_ref().filter(|nav| match nav {
+            Nav::Album(id) => self.lib.album(id).is_some(),
+            Nav::Playlist(id) => self.lib.playlist(id).is_some(),
+            Nav::Remote(id) => self.home.item(id).is_some(),
+            _ => true,
+        })
+    }
+
+    /// "Show in": opens the list the playing song came from, with the song selected and in
+    /// view.
+    pub fn show_playing(&mut self, tx: &mut Tx) {
+        let (Some(nav), Some(id)) = (
+            self.playing_from().cloned(),
+            self.player.current().map(|song| song.id.clone()),
+        ) else {
+            return;
+        };
+        self.go(nav);
+        let row =
+            (0..self.track_count()).find(|&i| self.track(i).is_some_and(|song| song.id == id));
+        if let Some(row) = row {
+            self.selected = Some(row);
+            self.list_active = true;
+            tx.scroll_into_view(format!("track-{row}"));
+        }
     }
 
     /// Plays what a menu was opened on.
     pub fn play(&mut self, target: &Target) {
         match target {
+            Target::Track(_) | Target::Playing => {}
+            Target::Catalog(_) => self.set_playing_from(None),
+            Target::Album(id) => self.set_playing_from(Some(Nav::Album(id.clone()))),
+            Target::Playlist(id) => self.set_playing_from(Some(Nav::Playlist(id.clone()))),
+            Target::Remote(id) => self.set_playing_from(Some(Nav::Remote(id.clone()))),
+        }
+        match target {
+            Target::Playing => {}
             Target::Track(i) => self.play_track(*i),
             Target::Catalog(i) => self
                 .player
                 .play_list(self.catalog.clone(), *i, "Apple Music"),
+            Target::Remote(id) => {
+                let name = self
+                    .home
+                    .item(id)
+                    .map(|item| item.name.clone())
+                    .unwrap_or_default();
+                self.player.play_list(self.songs_of(target), 0, name);
+            }
             Target::Playlist(id) => {
                 let name = self
                     .lib
@@ -456,7 +547,7 @@ impl State {
         match target {
             Target::Album(id) => Some(Pin::Album(id.clone())),
             Target::Playlist(id) => Some(Pin::Playlist(id.clone())),
-            Target::Track(_) | Target::Catalog(_) => None,
+            Target::Track(_) | Target::Catalog(_) | Target::Remote(_) | Target::Playing => None,
         }
     }
 
@@ -482,6 +573,7 @@ impl State {
             Pin::Playlist(id) => self.lib.playlist(id).map(|_| Nav::Playlist(id.clone())),
             Pin::Album(id) => self.lib.album(id).map(|_| Nav::Album(id.clone())),
         });
+        let pins = std::iter::once(Nav::Home).chain(pins);
         let library = [
             Nav::RecentlyAdded,
             Nav::Artists,
@@ -656,6 +748,7 @@ type Scene = (&'static str, fn(&mut State));
 
 /// Named states for screenshots and benchmarks: `musa --snap out.png --scene songs`.
 const SCENES: &[Scene] = &[
+    ("home", |s| s.go(Nav::Home)),
     ("songs", |s| s.go(Nav::Songs)),
     ("albums", |s| s.go(Nav::Albums)),
     ("artists", |s| s.go(Nav::Artists)),
@@ -761,6 +854,7 @@ pub struct Boot {
     pub auth: AuthStatus,
     pub prefs: Prefs,
     pub player: Player,
+    pub home: home::Home,
 }
 
 /// The app, drawing `boot()`'s library. `boot` runs once, before the first frame.
@@ -817,6 +911,17 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
     sync::sync_playlist_tracks(&client, &mut store, |_| fetched += 1)?;
     if fetched > 0 {
         publish(&store)?;
+    }
+    // Home last. It is extra: a failure here leaves the old shelves and fails nothing.
+    let path = home::Home::default_path();
+    if let Ok(fresh) = home::refresh(&client, home::Home::load(&path)) {
+        fresh.save(&path);
+        handle.update(move |s, _| {
+            s.home = fresh;
+            if matches!(s.nav, Nav::Remote(_)) {
+                s.refresh();
+            }
+        });
     }
     Ok(())
 }

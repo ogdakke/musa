@@ -53,6 +53,20 @@ fn sync_cli() -> Result<(), sync::SyncError> {
         read.songs.len(),
         start.elapsed()
     );
+    let start = Instant::now();
+    let path = musa::home::Home::default_path();
+    match musa::home::refresh(&client, musa::home::Home::load(&path)) {
+        Ok(home) => {
+            home.save(&path);
+            println!(
+                "home: {} shelves, {} track lists in {:?}",
+                home.shelves.len(),
+                home.tracks.len(),
+                start.elapsed()
+            );
+        }
+        Err(err) => println!("home: FAILED: {err}"),
+    }
     Ok(())
 }
 
@@ -227,12 +241,14 @@ fn main() {
         } else {
             musa::player::Player::silent()
         },
+        home: musa::home::Home::load(&musa::home::Home::default_path()),
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
         auth: musickit::AuthStatus::NotDetermined,
         prefs: musa::prefs::Prefs::in_memory(),
         player: musa::player::Player::silent(),
+        home: musa::home::Home::default(),
     };
     let app = musa::app(
         move || boot.join().unwrap_or_else(|_| fallback()),

@@ -49,6 +49,8 @@ pub struct Prefs {
     pub album_sort: AlbumSort,
     /// In the order they were pinned.
     pub pins: Vec<Pin>,
+    /// The list playback last started from, for "Show in". None after playing from search.
+    pub playing_from: Option<crate::Nav>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }

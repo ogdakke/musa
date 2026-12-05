@@ -8,6 +8,29 @@ use crate::model::Song;
 use crate::prefs::SortKey;
 use crate::{Nav, State, Target};
 
+/// The sort menu of the album grid.
+fn open_album_sort(s: &State, tx: &mut Tx) {
+    use crate::prefs::AlbumSort;
+    let by = |id: &str, title: &str, sort: AlbumSort| {
+        PopupItem::new(id, title).checked(s.prefs.album_sort == sort)
+    };
+    let menu = PopupMenu::new()
+        .item(by("added", "Date Added", AlbumSort::Added))
+        .item(by("title", "Title", AlbumSort::Title))
+        .item(by("artist", "Artist", AlbumSort::Artist))
+        .item(by("year", "Year", AlbumSort::Year));
+    tx.popup_menu(menu, "sort-button", |s: &mut State, picked, tx| {
+        tx.instant();
+        match picked {
+            Some("added") => s.sort_albums(AlbumSort::Added),
+            Some("title") => s.sort_albums(AlbumSort::Title),
+            Some("artist") => s.sort_albums(AlbumSort::Artist),
+            Some("year") => s.sort_albums(AlbumSort::Year),
+            _ => {}
+        }
+    });
+}
+
 /// Opens the menu for a song, an album or a playlist.
 ///
 /// The order is the design system's: playback, library, navigation, then what removes. An
@@ -16,9 +39,11 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
     let song: Option<Song> = match &target {
         Target::Track(i) => s.track(*i).cloned(),
         Target::Catalog(i) => s.catalog.get(*i).cloned(),
-        Target::Album(_) | Target::Playlist(_) => None,
+        Target::Playing => s.player.current().cloned(),
+        Target::Album(_) | Target::Playlist(_) | Target::Remote(_) => None,
     };
-    let in_library = !matches!(target, Target::Catalog(_));
+    // Songs from the catalogue have no album or artist page in Musa yet.
+    let in_library = song.as_ref().is_some_and(|song| song.id.starts_with("i."));
     // Where "Go to Album" and "Go to Artist" lead, if anywhere.
     let (album, artist) = match (&target, &song) {
         (Target::Album(id), _) => (
@@ -57,9 +82,15 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
         let title = if s.is_pinned(&target) { "Unpin" } else { "Pin" };
         menu = menu.item(item("pin", title, "pin"));
     }
-    if !matches!(target, Target::Playlist(_)) {
+    if !matches!(target, Target::Playlist(_) | Target::Remote(_)) {
+        menu = menu.separator();
+        // On the song that is playing: where it is playing from.
+        let playing = s.player.current().map(|song| &song.id) == song.as_ref().map(|song| &song.id);
+        if playing && s.playing_from().is_some_and(|nav| *nav != s.nav) {
+            let title = format!("Show in {}", s.player.queue.source);
+            menu = menu.item(item("show", &title, "arrow.up.forward.square"));
+        }
         menu = menu
-            .separator()
             .item(
                 item("album", "Go to Album", "square.stack").enabled(album.is_some() && !on_album),
             )
@@ -77,6 +108,7 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
             Some("next") => s.player.play_next(songs),
             Some("last") => s.player.play_last(songs),
             Some("pin") => s.toggle_pin(&target),
+            Some("show") => s.show_playing(tx),
             Some("album") => {
                 if let Some(id) = album {
                     s.go(Nav::Album(id));
@@ -95,6 +127,9 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
 /// Opens the menu under the sort button: every order the track list can take. On a view with
 /// no Play and Shuffle buttons of its own, those are here too.
 pub fn open_sort(s: &State, tx: &mut Tx) {
+    if s.query().is_none() && s.nav == Nav::Albums {
+        return open_album_sort(s, tx);
+    }
     let sort = s.sort();
     let by = |id: &str, title: &str, key: SortKey| {
         PopupItem::new(id, title).checked(sort.is_some_and(|sort| sort.key == key))
@@ -111,7 +146,8 @@ pub fn open_sort(s: &State, tx: &mut Tx) {
                 .checked(sort.is_some_and(|sort| sort.descending))
                 .enabled(sort.is_some()),
         );
-    let has_buttons = s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_));
+    let has_buttons =
+        s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_));
     if !has_buttons {
         menu = menu
             .separator()

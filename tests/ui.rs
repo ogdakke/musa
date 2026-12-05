@@ -58,6 +58,7 @@ fn runtime(lib: Library) -> Runtime<State> {
             auth: AuthStatus::NotDetermined,
             prefs: musa::prefs::Prefs::in_memory(),
             player: musa::player::Player::silent(),
+            home: musa::home::Home::default(),
         },
         dir,
     )
@@ -346,12 +347,14 @@ fn a_new_sort_order_starts_at_the_top() {
         )
     };
     assert!(
-        rt.find("album-sorts").is_some_and(|(_, y)| y > 0.0),
+        rt.find("sort-button").is_some_and(|(_, y)| y > 0.0),
         "the sort stays in reach"
     );
     let above = rt.find(&first(&rt)).is_none_or(|(_, y)| y < 60.0);
     assert!(above, "scrolled away from the top");
-    rt.click("album-sort-Title");
+    rt.click("sort-button");
+    rt.frame(1.0 / 60.0);
+    pick(&mut rt, "title");
     rt.frame(1.0 / 60.0);
     assert_eq!(first(&rt), "album-l.0");
     assert!(
@@ -597,4 +600,32 @@ fn search_lists_apple_music_under_the_library_and_plays_from_it() {
         rt.state.catalog.is_empty(),
         "leaving search drops its results"
     );
+}
+
+#[test]
+fn show_in_goes_back_to_the_list_the_song_plays_from() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    rt.update(|s, _| s.play_track(300));
+    let song = playing(&rt);
+    go(&mut rt, Nav::Albums);
+    rt.update(|s, tx| musa::menus::open(s, musa::Target::Playing, (600.0, 700.0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(titles(&rt).contains(&"Show in Songs".to_owned()));
+    pick(&mut rt, "show");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Songs);
+    assert_eq!(rt.state.selected, Some(300));
+    assert_eq!(rt.state.track(300).unwrap().name, song);
+    assert!(
+        rt.find("track-300").is_some(),
+        "the song is scrolled into view"
+    );
+    rt.update(|s, tx| musa::menus::open(s, musa::Target::Playing, (600.0, 700.0), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !titles(&rt).iter().any(|t| t.starts_with("Show in")),
+        "already there"
+    );
+    rt.resolve_popup(None).unwrap();
 }
