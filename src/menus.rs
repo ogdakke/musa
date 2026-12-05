@@ -36,13 +36,7 @@ fn open_album_sort(s: &State, tx: &mut Tx) {
 /// The order is the design system's: playback, library, navigation, then what removes. An
 /// action Musa can't perform yet is there but disabled, so the menu keeps its shape.
 pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut Tx) {
-    let song: Option<Song> = match &target {
-        Target::Track(i) => s.track(*i).cloned(),
-        Target::Catalog(i) => s.catalog.get(*i).cloned(),
-        Target::Top(i) => s.artist_page().and_then(|page| page.top.get(*i)).cloned(),
-        Target::Playing => s.player.current().cloned(),
-        Target::Album(_) | Target::Playlist(_) | Target::Remote(_) => None,
-    };
+    let song: Option<Song> = s.target_song(&target).cloned();
     // Songs from the catalogue have no album or artist page in Musa yet.
     let in_library = song.as_ref().is_some_and(|song| song.id.starts_with("i."));
     // Where "Go to Album" and "Go to Artist" lead, if anywhere.

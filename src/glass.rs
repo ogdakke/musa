@@ -19,9 +19,8 @@ const PLAYER: u32 = 1;
 /// the glass leans to, `bg-raised`, so text on it reads over any page.
 pub fn player(tint: Color) -> El {
     rune::effect(PLAYER)
-        // The lens bends a copy of what is behind it, and its shadow falls outside its edge.
+        // The lens bends a copy of what is behind it. No shadow: liquid glass has none.
         .effect_backdrop(true)
-        .effect_bleed(40.0)
         .effect_data([tint.r, tint.g, tint.b, 0.0])
 }
 
@@ -38,7 +37,7 @@ fn layer(kind: u32, data: [f32; 4], shape: Shape, t: f32) -> Option<FxLayer> {
         magnification: 1.0,
         frost: 0.25,
         frost_sigma: 18.0,
-        shadow: 0.4,
+        shadow: 0.0,
         rim: 0.1,
         tint: Rgb([data[0], data[1], data[2]]),
         tint_amount: 0.0,

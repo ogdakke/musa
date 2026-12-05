@@ -79,6 +79,15 @@ pub enum Tracks {
     Album { order: Vec<u32> },
 }
 
+/// Where a name leads when it is clicked. Every artist's name opens the artist, every
+/// album's name opens the album, wherever it is printed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    Artist(String),
+    /// The album of the song a target stands for.
+    AlbumOf(Target),
+}
+
 /// What a right-click menu acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -528,6 +537,30 @@ impl State {
     }
 
     /// "Go to Album": the whole album a song is on, wherever the song came from.
+    /// The song a target stands for, if it stands for one.
+    pub fn target_song(&self, target: &Target) -> Option<&Song> {
+        match target {
+            Target::Track(i) => self.track(*i),
+            Target::Catalog(i) => self.catalog.get(*i),
+            Target::Top(i) => self.artist_page().and_then(|page| page.top.get(*i)),
+            Target::Playing => self.player.current(),
+            Target::Album(_) | Target::Playlist(_) | Target::Remote(_) => None,
+        }
+    }
+
+    /// Goes where a clicked name leads.
+    pub fn follow(&mut self, link: &Link) {
+        match link {
+            Link::Artist(name) if !name.is_empty() => self.go(Nav::Artist(name.clone())),
+            Link::Artist(_) => {}
+            Link::AlbumOf(target) => {
+                if let Some(song) = self.target_song(target).cloned() {
+                    self.go_to_album(&song);
+                }
+            }
+        }
+    }
+
     pub fn go_to_album(&mut self, song: &Song) {
         if song.album_id.is_empty() && !song.id.starts_with("i.") {
             // A search result doesn't say which album it is on. Ask, then go.

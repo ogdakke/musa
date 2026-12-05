@@ -2272,7 +2272,8 @@ fn well(s: &State, t: &Theme) -> El {
     let time = |label: String, align: Align| {
         text(label)
             .font(type_::TIME)
-            .color(t.text_secondary)
+            // On glass the page shows through, so the words here are `text-primary`.
+            .color(t.text_primary)
             .w(36.0)
             .align(align)
     };
@@ -2293,7 +2294,7 @@ fn well(s: &State, t: &Theme) -> El {
         .child(time(format!("-{}", clock(duration - at)), Align::End));
     let sub = text(by)
         .font(type_::CALLOUT)
-        .color(t.text_secondary)
+        .color(t.text_primary)
         .truncate()
         .align(Align::Center)
         .w_full();
@@ -2426,7 +2427,7 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
         .center_y()
         .radius(PLAYER_H / 2.0)
         // Liquid glass: a lens over the page, leaning to `bg-raised`. It bends the page at the
-        // rim, frosts the middle and casts its own shadow.
+        // rim and frosts the middle a little.
         .child(
             crate::glass::player(t.bg_raised)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
