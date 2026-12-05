@@ -2401,13 +2401,6 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
         },
     );
     let width = (content_w - 2.0 * space::S6).clamp(360.0, 720.0);
-    let shade = |alpha: f32| Color {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: alpha,
-    };
-    let dark = look.k.dark;
     row()
         .key("transport")
         .pin(
@@ -2422,12 +2415,13 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
         .gap(space::S3)
         .center_y()
         .radius(PLAYER_H / 2.0)
-        // Glass: the page blurred behind a translucent `bg-raised`, with `shadow-menu`.
-        .backdrop_blur(24.0)
-        .fill(t.bg_raised.alpha(0.72))
-        .border(1.0, t.separator)
-        .shadow(10.0, 30.0, shade(if dark { 0.5 } else { 0.18 }))
-        .shadow(2.0, 6.0, shade(if dark { 0.3 } else { 0.08 }))
+        // Liquid glass: a lens over the page, leaning to `bg-raised`. It bends the page at the
+        // rim, frosts the middle and casts its own shadow.
+        .child(
+            crate::glass::player(t.bg_raised)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(PLAYER_H / 2.0),
+        )
         // The player is solid to the pointer: a click between its controls stops here and
         // never reaches the page under it.
         .press_on_down()

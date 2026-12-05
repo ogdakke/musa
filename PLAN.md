@@ -75,8 +75,11 @@ Where the app differs because the user asked:
 - Search also lists songs from the Apple Music catalogue under the library's results.
 - A selected row is red while the list is the last thing used and grey after, which stands
   in for keyboard focus.
-- The player is a glass capsule floating over the bottom of the content. The design system
-  has a fixed TransportBar. The controls inside follow its spec.
+- The player is a liquid glass capsule floating over the bottom of the content, drawn by
+  `rune-fx`'s lens through the compositor in `src/glass.rs`. The design system has a fixed
+  TransportBar. The controls inside follow its spec.
+- The artist picture stays behind the page and blurs progressively: `src/shaders/
+  progressive_blur.wgsl`, two nested passes after voidmesh's wlur. Scrolling blurs all of it.
 - A top bar over the content drags the window and holds Back, Forward, the sort button and
   the filter. It is clear at rest and frosts over once the page scrolls. Column headings
   scroll with the page.

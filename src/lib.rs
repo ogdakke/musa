@@ -4,6 +4,7 @@ pub mod albums;
 pub mod api;
 pub mod art;
 pub mod artists;
+pub mod glass;
 pub mod home;
 pub mod library;
 pub mod menus;
@@ -1289,7 +1290,10 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
         traffic_lights: Some((14.0, 14.0)),
         drag_regions: true,
     };
-    let app = App::new(spec).chrome(chrome);
+    // The compositor draws the player's glass. Everything else is Rune's own pass.
+    let app = App::new(spec)
+        .chrome(chrome)
+        .compositor(glass::Glass::default());
     let handle = app.handle();
     app.init(move || State::new(boot(), art_dir, handle))
 }
