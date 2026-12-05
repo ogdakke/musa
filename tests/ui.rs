@@ -1275,6 +1275,16 @@ fn command_n_names_an_empty_playlist_and_escape_drops_it() {
     assert!(rt.state.naming.is_none());
     assert!(rt.find("new-playlist").is_none());
     assert_eq!(rt.state.lib.playlists.len(), 1, "nothing was made");
+    // The + beside the Playlists heading does what ⌘N does.
+    rt.click("new-playlist-button");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("new-playlist").is_some());
+    assert!(rt.state.naming.as_ref().unwrap().songs.is_empty());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
     // Left blank, it takes Music's name.
     rt.update(|s, tx| s.start_new_playlist(Vec::new(), tx));
     rt.update(|s, _| s.naming.as_mut().unwrap().name = rune::TextEdit::new("  "));

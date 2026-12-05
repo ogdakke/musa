@@ -512,6 +512,27 @@ fn side_head(t: &Theme, title: &str) -> El {
         .pb(space::S1)
 }
 
+/// The + beside the Playlists heading: names a new, empty playlist, as ⌘N does. The user asked
+/// for it; the Sidebar spec keeps actions in menus.
+fn new_playlist_button(t: &Theme) -> El {
+    row()
+        .key("new-playlist-button")
+        .role("button")
+        .label("New Playlist")
+        .help("New Playlist")
+        .size(size::SIDEBAR_HEAD_BUTTON, size::SIDEBAR_HEAD_BUTTON)
+        .radius(radius::XS)
+        .center()
+        .hover(t.fill_hover)
+        .press(t.fill_press)
+        .press_on_down()
+        .on_press_tx(|s: &mut State, tx| {
+            tx.instant();
+            s.start_new_playlist(Vec::new(), tx);
+        })
+        .child(icon(&icons::PLUS, size::SIDEBAR_HEAD_GLYPH).color(t.text_secondary))
+}
+
 /// A sidebar row. Selects on mouse down, and has no hover state.
 fn side_row(t: &Theme, key: String, lead: El, label: &str, selected: bool, nav: Nav) -> El {
     let chosen = key.clone();
@@ -683,8 +704,16 @@ fn sidebar(s: &State, look: Look, titlebar_inset: f32) -> El {
         let lead = icon(glyph, size::ICON).color(t.accent);
         rows = rows.child(side_row(t, key, lead, label, selected, nav));
     }
-    if !s.lib.playlists.is_empty() || s.naming.is_some() {
-        rows = rows.child(side_head(t, "Playlists")).child(side_row(
+    // The heading shows with no playlists too: its + makes the first.
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .child(side_head(t, "Playlists").grow(1.0))
+            .child(new_playlist_button(t).mt(space::S2)),
+    );
+    if !s.lib.playlists.is_empty() {
+        rows = rows.child(side_row(
             t,
             "nav-All Playlists".to_owned(),
             icon(&icons::GRID, size::ICON).color(t.accent),

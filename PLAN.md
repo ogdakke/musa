@@ -75,6 +75,8 @@ Where the app differs because the user asked:
 
 - Hover is instant both ways on list rows. The design system fades it out.
 - The menu says Add to Queue where the design system says Play Last.
+- A + beside the Playlists heading makes a new playlist. The Sidebar spec keeps actions in
+  menus.
 - Songs and playlists open newest first, and the sort button and the filter sit above every
   list. Song lists can sort by Artist and by Date Added from the headings.
 - Search also lists songs from the Apple Music catalogue under the library's results.
