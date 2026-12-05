@@ -274,6 +274,42 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         })
         .child(scroll)
         .child(bar)
+        .child(swipe_arrow(s, t))
+}
+
+/// The arrow of a page swipe. It slides in from the edge the page comes from as far as the
+/// swipe has gone: Back from the sidebar's edge, Forward from the right. Past the point
+/// where lifting the fingers turns the page it fills with the accent and grows a little.
+fn swipe_arrow(s: &State, t: &Theme) -> El {
+    let Some(travel) = s.swipe_travel() else {
+        return el();
+    };
+    const SIDE: f32 = 36.0;
+    let back = travel > 0.0;
+    let progress = (travel.abs() / crate::SWIPE_COMMIT).min(1.0);
+    let ready = travel.abs() >= crate::SWIPE_COMMIT;
+    // From just outside the edge to `space-4` inside it.
+    let inset = -SIDE + progress * (SIDE + space::S4);
+    let glyph = if back { &icons::BACK } else { &icons::FORWARD };
+    let chip = row()
+        .key("swipe-arrow")
+        .size(SIDE, SIDE)
+        .radius(SIDE / 2.0)
+        .center()
+        .fill(if ready { t.accent_fill } else { t.bg_raised })
+        .border(1.0, if ready { t.accent_fill } else { t.separator })
+        .opacity(0.4 + 0.6 * progress)
+        .scale(if ready { 1.15 } else { 1.0 })
+        .child(icon(glyph, size::ICON).color(if ready { t.on_accent } else { t.text_primary }));
+    let (left, right) = if back {
+        (Some(inset), None)
+    } else {
+        (None, Some(inset))
+    };
+    row()
+        .pin(left, Some(0.0), right, Some(0.0))
+        .center_y()
+        .child(chip)
 }
 
 /// A square of artwork with its hairline, or the placeholder until the image is ready.
@@ -2284,6 +2320,11 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
         .border(1.0, t.separator)
         .shadow(10.0, 30.0, shade(if dark { 0.5 } else { 0.18 }))
         .shadow(2.0, 6.0, shade(if dark { 0.3 } else { 0.08 }))
+        // The player is solid to the pointer: a click between its controls stops here and
+        // never reaches the page under it.
+        .press_on_down()
+        .on_press_tx(|_: &mut State, tx| tx.instant())
+        .on_secondary_press(|_: &mut State, _, tx| tx.instant())
         .child(controls)
         .child(well(s, t))
         .child(queue)

@@ -807,3 +807,67 @@ fn a_shelf_scrolls_sideways_and_a_page_swipe_goes_back() {
     );
     assert_eq!(rt.state.nav, Nav::Home, "and the page stayed");
 }
+
+#[test]
+fn a_page_swipe_shows_its_arrow_and_goes_back_on_release() {
+    use rune::{GesturePhase, WheelEvent};
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    go(&mut rt, Nav::Albums);
+    let wheel = |dx: f32, phase| {
+        let mut e = WheelEvent::default();
+        (e.dx, e.precise, e.phase) = (dx, true, phase);
+        e
+    };
+    rt.update(move |s, _| {
+        assert!(s.swipe(&wheel(30.0, GesturePhase::Began)));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("swipe-arrow").is_some(),
+        "the arrow follows the swipe"
+    );
+    assert_eq!(
+        rt.state.nav,
+        Nav::Albums,
+        "nothing happens before the fingers lift"
+    );
+    // A short swipe let go: the page stays.
+    rt.update(move |s, _| {
+        s.swipe(&wheel(0.0, GesturePhase::Ended));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Albums);
+    assert!(rt.find("swipe-arrow").is_none());
+    rt.update(move |s, _| {
+        s.swipe(&wheel(60.0, GesturePhase::Began));
+        s.swipe(&wheel(60.0, GesturePhase::Moved));
+        s.swipe(&wheel(0.0, GesturePhase::Ended));
+    });
+    assert_eq!(rt.state.nav, Nav::Songs);
+    // Nowhere to go forward from a fresh place: a swipe the other way is left alone.
+    rt.update(move |s, _| {
+        s.go(Nav::Artists);
+        assert!(!s.swipe(&wheel(-40.0, GesturePhase::Began)));
+    });
+}
+
+#[test]
+fn a_click_on_the_player_stays_on_the_player() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Albums);
+    rt.frame(1.0 / 60.0);
+    // Between the controls and the well, with album tiles under the player.
+    let (x, y) = rt.find("transport").unwrap();
+    for dx in [-200.0, -120.0, 0.0, 150.0] {
+        rt.pointer_move(x + dx, y + 20.0);
+        rt.pointer_down(x + dx, y + 20.0);
+        rt.pointer_up(x + dx, y + 20.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.nav,
+            Nav::Albums,
+            "a click {dx} from the middle leaked"
+        );
+    }
+}

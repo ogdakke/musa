@@ -61,6 +61,9 @@ pub enum Nav {
     Playlists,
 }
 
+/// How far a sideways swipe must go, in points, to turn the page when the fingers lift.
+pub const SWIPE_COMMIT: f32 = 90.0;
+
 /// The tracks the main pane lists, filtered and sorted.
 pub enum Tracks {
     /// Indices into the library's songs.
@@ -270,10 +273,12 @@ impl State {
         }
     }
 
-    /// A two-finger scroll over the page. A sideways swipe goes back or forward, once per
-    /// gesture. Says whether it took the scroll.
+    /// A two-finger scroll over the page. A sideways swipe towards a page there is to go to
+    /// draws the swipe arrow, and goes there if it is past `SWIPE_COMMIT` when the fingers
+    /// lift. Says whether it took the scroll.
     pub fn swipe(&mut self, e: &rune::WheelEvent) -> bool {
-        if e.phase == rune::GesturePhase::Began {
+        use rune::GesturePhase;
+        if e.phase == GesturePhase::Began {
             self.swipe = (0.0, 0.0, false);
         }
         if std::mem::take(&mut self.swipe_block) || e.momentum || !e.precise {
@@ -281,19 +286,36 @@ impl State {
         }
         self.swipe.0 += e.dx;
         self.swipe.1 += e.dy.abs();
-        if self.swipe.0.abs() < 2.0 * self.swipe.1 {
-            return false;
-        }
-        if !self.swipe.2 && self.swipe.0.abs() > 60.0 {
-            self.swipe.2 = true;
+        // Once it is a page swipe it stays one, however the fingers wander.
+        if !self.swipe.2 {
+            let sideways = self.swipe.0.abs() >= 2.0 * self.swipe.1 && self.swipe.0.abs() > 4.0;
             // Fingers moving right pull the previous page in.
-            if self.swipe.0 > 0.0 {
-                self.go_back();
+            let somewhere = if self.swipe.0 > 0.0 {
+                !self.back.is_empty()
             } else {
+                !self.forward.is_empty()
+            };
+            if !(sideways && somewhere) {
+                return false;
+            }
+            self.swipe.2 = true;
+        }
+        if e.phase == GesturePhase::Ended {
+            let travel = self.swipe.0;
+            self.swipe = (0.0, 0.0, false);
+            if travel >= SWIPE_COMMIT {
+                self.go_back();
+            } else if travel <= -SWIPE_COMMIT {
                 self.go_forward();
             }
         }
         true
+    }
+
+    /// How far a page swipe has gone, in points: positive towards Back, negative towards
+    /// Forward. None when there is no swipe.
+    pub fn swipe_travel(&self) -> Option<f32> {
+        self.swipe.2.then_some(self.swipe.0)
     }
 
     /// An album or a playlist of the catalogue, from Home or fetched for its page.
@@ -493,6 +515,7 @@ impl State {
 
     /// Shows `nav` without touching the history.
     fn show(&mut self, nav: Nav) {
+        self.swipe = (0.0, 0.0, false);
         self.nav = nav;
         self.search = TextEdit::new("");
         self.catalog.clear();
