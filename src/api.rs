@@ -618,6 +618,25 @@ impl Client {
         })
     }
 
+    /// All the top songs of a catalogue artist, up to a hundred.
+    pub fn artist_top(&self, artist_id: &str) -> Result<Vec<Song>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/artists/{artist_id}/view/top-songs?limit=100",
+            self.storefront()?
+        );
+        let page: Page<SongAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page
+            .data
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
+    }
+
     /// The catalogue album a catalogue song is on.
     pub fn album_of_song(&self, song_id: &str) -> Result<Option<String>, Error> {
         let path = format!(

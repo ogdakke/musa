@@ -760,6 +760,15 @@ fn an_artist_page_plays_top_songs_and_opens_releases() {
     rt.click("artist-play");
     rt.frame(1.0 / 60.0);
     assert_eq!(playing(&rt), "Hit 1");
+    // The heading opens every top song as a list.
+    rt.click("artist-top-more");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::ArtistTop(name.clone()));
+    assert_eq!(rt.state.track_count(), 3);
+    rt.update(|s, _| s.play_track(2));
+    assert_eq!(playing(&rt), "Hit 3");
+    rt.update(|s, _| s.go_back());
+    rt.frame(1.0 / 60.0);
     rt.click("latest-release");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.nav, Nav::Remote("800".into()));

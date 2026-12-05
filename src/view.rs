@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Align, Anim, Color, Cx, Drag, El, GrowthSpec, Icon, Key, Live, Phase, ScrollPos, ScrollSpec,
-    SurfaceFit, col, el, icon, row, text, text_input,
+    Align, Anim, Color, Cx, Drag, El, ElementShader, GrowthSpec, Icon, Key, Live, Phase, ScrollPos,
+    ScrollSpec, ShaderSpec, SurfaceFit, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, SortableItem, SortableList};
 
@@ -90,7 +90,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         track_page(s, look)
     } else {
         match &s.nav {
-            Nav::Songs | Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_) => track_page(s, look),
+            Nav::Songs | Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_) | Nav::ArtistTop(_) => {
+                track_page(s, look)
+            }
             Nav::Home => home_page(s, look, content_w),
             Nav::Artists => artist_grid(s, look, content_w),
             Nav::Playlists => playlist_grid(s, look, content_w),
@@ -136,6 +138,7 @@ pub(crate) fn page_title(s: &State) -> String {
         Nav::Playlists => "Playlists".to_owned(),
         Nav::Artist(name) => name.clone(),
         Nav::Home => "Home".to_owned(),
+        Nav::ArtistTop(_) => "Top Songs".to_owned(),
         Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_) => String::new(),
     }
 }
@@ -192,10 +195,32 @@ fn nav_button(
 /// A page: `body` scrolls whole, under a bar along the top of the content area. The bar drags
 /// the window and holds the sort button and the filter, so they stay in reach. It is clear at
 /// rest and frosts over as the page scrolls under it.
+/// What sits behind a page and stays put while the page scrolls over it.
+struct Backdrop {
+    el: El,
+    /// Told how far the page has scrolled, in points, in the frame that draws it.
+    scrolled: Box<dyn Fn(f32)>,
+}
+
 fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
+    shell_over(s, look, key, body, tools, None)
+}
+
+fn shell_over(
+    s: &State,
+    look: Look,
+    key: String,
+    body: El,
+    tools: bool,
+    backdrop: Option<Backdrop>,
+) -> El {
     let t = look.t;
     let frost = Live::new(0.0_f32);
     let follow = frost.clone();
+    let (behind, scrolled) = match backdrop {
+        Some(backdrop) => (Some(backdrop.el), Some(backdrop.scrolled)),
+        None => (None, None),
+    };
     let scroll = col()
         .key(key)
         .w_full()
@@ -208,6 +233,9 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         })
         .on_scroll_offset(move |at: ScrollPos| {
             follow.set((at.offset[1] / 24.0).clamp(0.0, 1.0));
+            if let Some(scrolled) = &scrolled {
+                scrolled(at.offset[1]);
+            }
         })
         .child(body)
         // Room to scroll the last row clear of the player.
@@ -272,6 +300,7 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
             }
             took
         })
+        .child(behind.unwrap_or_else(el))
         .child(scroll)
         .child(bar)
         .child(swipe_arrow(s, t))
@@ -1560,13 +1589,18 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
         return el();
     };
     let hero_h = (content_w * 0.46).clamp(300.0, 520.0);
-    let mut band = el()
+    // The picture stays put behind the page. It is sharp at the top and blurs progressively
+    // towards the bottom, where the page's first section lies over it. Scrolling blurs all of
+    // it and sinks it into the window.
+    let picture_h = hero_h + 200.0;
+    let blur = Live::new(0.0_f32);
+    let sink = Live::new(0.0_f32);
+    let mut picture = el()
         .key("artist-hero")
-        .w_full()
-        .h(hero_h)
-        // Up under the top bar, to the edge of the window.
-        .mt(-(BAR_H - space::S4))
-        .fill(t.artwork_placeholder);
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(picture_h)
+        .clip_rounded(0.0)
+        .fill(t.bg_window);
     if let Some(image) = s.art.get(&page.artwork, Size::Hero) {
         let still = STILL.load(Ordering::Relaxed);
         let opacity = if still {
@@ -1574,12 +1608,58 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
         } else {
             s.art.opacity(&page.artwork, Size::Hero)
         };
-        band = band.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .pixels_fit(image.pixels(), SurfaceFit::Fill)
-                .opacity(opacity),
+        let whole = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        let pass = |axis: f32| {
+            ElementShader::new(ShaderSpec::new(include_str!(
+                "shaders/progressive_blur.wgsl"
+            )))
+            .uniform_f32(axis)
+            // `blur-hero`: the largest sigma, where the blur starts and how far it ramps.
+            .uniform_f32(28.0)
+            .uniform_f32(0.30)
+            .uniform_f32(0.50)
+            .live_f32(&blur)
+        };
+        // A little blur first takes out the detail the wide taps would step over.
+        let soft = whole()
+            .pixels_fit(image.pixels(), SurfaceFit::Fill)
+            .blur(3.0);
+        picture = picture.child(
+            whole()
+                .opacity(opacity)
+                .child(whole().pixels_fit(image.pixels(), SurfaceFit::Fill))
+                .child(
+                    whole()
+                        .shader(pass(1.0))
+                        .child(whole().shader(pass(0.0)).child(soft)),
+                ),
         );
     }
+    let picture = picture
+        // The lower part darkens into the window, so the page reads over it.
+        .child(
+            el().pin(Some(0.0), Some(picture_h * 0.25), Some(0.0), Some(0.0))
+                .gradient(t.bg_window.alpha(0.0), t.bg_window),
+        )
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(t.bg_window)
+                .live_opacity(&sink),
+        );
+    let backdrop = Backdrop {
+        el: picture,
+        scrolled: Box::new(move |y: f32| {
+            let k = (y / (hero_h * 0.8)).clamp(0.0, 1.0);
+            blur.set(k);
+            sink.set((k * 1.15 - 0.15).clamp(0.0, 1.0));
+        }),
+    };
+    // The name and Play scroll with the page, over the picture.
+    let band = el()
+        .w_full()
+        .h(hero_h)
+        // Up under the top bar.
+        .mt(-(BAR_H - space::S4));
     let play = row()
         .key("artist-play")
         .role("button")
@@ -1595,27 +1675,21 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
             s.play(&Target::Top(0));
         })
         .child(icon(&icons::PLAY, 20.0).color(t.on_accent));
-    let band = band
-        // The picture fades into the page.
-        .child(
-            el().pin(Some(0.0), Some(hero_h * 0.35), Some(0.0), Some(0.0))
-                .gradient(t.bg_window.alpha(0.0), t.bg_window),
-        )
-        .child(
-            col()
-                .pin(Some(0.0), None, Some(0.0), Some(space::S4))
-                .items_center()
-                .gap(space::S4)
-                .child(
-                    text(page.name.clone())
-                        .key("page-title")
-                        .font(type_::LARGE_TITLE)
-                        .color(t.text_primary)
-                        .truncate()
-                        .selectable(true),
-                )
-                .child(if page.top.is_empty() { el() } else { play }),
-        );
+    let band = band.child(
+        col()
+            .pin(Some(0.0), None, Some(0.0), Some(space::S4))
+            .items_center()
+            .gap(space::S4)
+            .child(
+                text(page.name.clone())
+                    .key("page-title")
+                    .font(type_::LARGE_TITLE)
+                    .color(t.text_primary)
+                    .truncate()
+                    .selectable(true),
+            )
+            .child(if page.top.is_empty() { el() } else { play }),
+    );
 
     let mut body = col().key("artist").w_full().gap(space::S8).child(band);
 
@@ -1675,17 +1749,44 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
         );
     }
     if !page.top.is_empty() {
-        let mut songs = col().w_full();
-        for (i, song) in page.top.iter().take(5).enumerate() {
-            songs = songs.child(song_line(s, t, song, Target::Top(i), i));
+        // Five songs, or ten in two columns when there is room. The heading opens them all.
+        let room = content_w
+            - 2.0 * space::S8
+            - if page.latest.is_some() {
+                300.0 + space::S8
+            } else {
+                0.0
+            };
+        let columns = if room >= 820.0 { 2 } else { 1 };
+        let mut songs = row().w_full().gap(space::S6).items_start();
+        for c in 0..columns {
+            let mut list = col().grow(1.0).min_w(0.0);
+            for (i, song) in page.top.iter().enumerate().skip(c * 5).take(5) {
+                list = list.child(song_line(s, t, song, Target::Top(i), i));
+            }
+            songs = songs.child(list);
         }
+        let name = page.name.clone();
+        let heading = row()
+            .key("artist-top-more")
+            .role("link")
+            .label("All top songs")
+            .gap(space::S1)
+            .center_y()
+            .press_on_down()
+            .on_press_tx(move |s: &mut State, tx| {
+                tx.instant();
+                s.go(Nav::ArtistTop(name.clone()));
+            })
+            .child(section_title(t, "Top Songs"))
+            .child(icon(&icons::FORWARD, 12.0).color(t.text_secondary));
         lead = lead.child(
             col()
                 .key("artist-top")
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(space::S2)
-                .child(section_title(t, "Top Songs"))
+                .child(heading)
                 // The rows run wider than the heading, so a row's highlight has room.
                 .child(songs.mx(-space::S2)),
         );
@@ -1723,7 +1824,14 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
                 .child(strip(format!("strip-{title}"), tiles)),
         );
     }
-    shell(s, look, format!("artist-{}", s.page), body, false)
+    shell_over(
+        s,
+        look,
+        format!("artist-{}", s.page),
+        body,
+        false,
+        Some(backdrop),
+    )
 }
 
 /// Home: Apple Music's recommendations as shelves. Each is a `headline` over one row of tiles,

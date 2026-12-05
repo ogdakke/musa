@@ -47,6 +47,8 @@ pub enum Nav {
     Home,
     /// An album or a playlist from Home, by catalogue id.
     Remote(String),
+    /// All the top songs of an artist, by name.
+    ArtistTop(String),
     RecentlyAdded,
     Artists,
     Albums,
@@ -428,6 +430,41 @@ impl State {
         });
     }
 
+    /// Asks Apple Music for all of an artist's top songs. The artist page comes with ten. The
+    /// list shows those until the rest arrive.
+    fn want_top(&mut self) {
+        let Nav::ArtistTop(name) = &self.nav else {
+            return;
+        };
+        let name = name.clone();
+        let Some(page) = self.artists.get(&name) else {
+            return;
+        };
+        if !self.online || page.top.len() > 10 || !self.artist_asked.insert(format!("top:{name}")) {
+            return;
+        }
+        let (id, mut page, handle) = (page.id.clone(), page.clone(), self.handle.clone());
+        let _ = rune::task::spawn("artist", move || {
+            let Ok(top) = catalog_client().artist_top(&id) else {
+                return;
+            };
+            if top.len() <= page.top.len() {
+                return;
+            }
+            page.top = top;
+            artists::store(
+                &artists::Artists::default_path(),
+                &[(name.clone(), page.clone())],
+            );
+            handle.update(move |s, _| {
+                s.artists.insert(&name, page);
+                if s.nav == Nav::ArtistTop(name) {
+                    s.refresh();
+                }
+            });
+        });
+    }
+
     /// Where a release on an artist page opens: the library's album when the library has it,
     /// so its songs are the library's own, and the catalogue's otherwise. Both list it whole.
     pub fn release_nav(&self, item: &home::Item) -> Nav {
@@ -527,6 +564,7 @@ impl State {
         self.refresh();
         self.want_album();
         self.want_artist();
+        self.want_top();
     }
 
     /// The name the track list on screen keeps its sort under.
@@ -536,6 +574,7 @@ impl State {
             (None, Nav::Playlist(id)) => format!("playlist:{id}"),
             (None, Nav::Album(_)) => "album".to_owned(),
             (None, Nav::Remote(_)) => "remote".to_owned(),
+            (None, Nav::ArtistTop(_)) => "top".to_owned(),
             (None, _) => "songs".to_owned(),
         }
     }
@@ -616,6 +655,7 @@ impl State {
     pub fn refresh(&mut self) {
         // An album page lists the whole album once Apple Music's list of it is here.
         self.album_tracks = match (self.query(), &self.nav) {
+            (None, Nav::ArtistTop(name)) => self.artists.get(name).map(|page| page.top.clone()),
             (None, Nav::Album(id)) => self.albums.get(id).map(|full| {
                 let mine: Vec<&Song> = self
                     .lib
@@ -643,7 +683,7 @@ impl State {
         self.tracks = match (self.query(), &self.nav) {
             (Some(query), _) => songs(lib.search(query)),
             (None, Nav::Songs) => songs(all(lib.songs.len())),
-            (None, Nav::Album(_)) if whole => {
+            (None, Nav::Album(_) | Nav::ArtistTop(_)) if whole => {
                 let tracks = &self.album_tracks;
                 let mut order = all(tracks.len());
                 order.retain(|&i| library::song_matches(&tracks[i as usize], &words));
