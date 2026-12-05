@@ -51,12 +51,12 @@ the sizes against it. To update, copy the two files from the design system again
 
 Not built yet from the design system:
 
-- The transport bar. Milestone 2.
-- Keyboard: arrows in lists and the sidebar, Command-F, Escape, Return, Space.
-- Menus on right-click, and the play and More buttons over a tile.
+- Play and More buttons over a tile.
 - Artwork fading in when it arrives late. It appears at once today.
-- A grid that stretches tiles to fill the row. Tiles are a fixed 160px.
+- The moving bars beside the playing song. Its title is in the accent colour instead.
 - Selected rows turning grey when the list loses focus. They stay red.
+- Menus and the scrubber use rune-kit's neutral look, not Musa's tokens.
+- Tab between the sidebar, the list and the transport bar.
 
 Where the app can't follow it:
 
@@ -65,6 +65,35 @@ Where the app can't follow it:
   list of names.
 - The first sync has no cache to draw, and the design system rules out loading text. The app
   draws the empty library until the sync lands, about 16 seconds for 2,750 songs.
+
+## Lists
+
+- The title, the sort and the filter stay put while the list scrolls under them.
+- Song lists sort by a click on a column heading: once for its natural order, again to flip
+  it, a third time to go back to the list's own order. Musa saves the sort for each list in
+  `prefs.json`. Songs opens by date added, newest first. Albums too.
+- Apple gives a date added for albums and not for songs, so a song takes its album's date.
+- The filter field narrows the list on screen as you type. It matches every word against
+  title, artist and album.
+- A new sort starts at the top.
+
+## The queue
+
+Musa keeps the queue and gives MusicKit the current song and the one after it. That is what
+lets it do more than the system queue:
+
+- Two lists follow the current song. Up Next is what you queued by hand. The second is the
+  rest of the album, playlist or list you started from. Up Next plays first.
+- Starting another album replaces the second list and keeps Up Next. Nothing asks whether to
+  clear the queue.
+- Any song can be removed or moved to the front. History is in the same panel, and a song in
+  it can play again or be queued again.
+- Shuffle changes only the rest of the list. Turning it off puts that back in order.
+- The queue and the position survive quitting.
+- A list gives the queue at most 1,000 songs, so starting playback costs the same in a
+  library of any size.
+
+Not built yet: dragging to reorder Up Next.
 
 ## How sign-in works
 
@@ -184,9 +213,10 @@ scripts/bundle   builds and signs target/Musa.app
    signing our own developer token with a MusicKit key and getting the user token from
    `SKCloudServiceController`.
 1. **Library, read only.** Done: API client, SQLite sync, sidebar, songs, albums grid with
-   artwork, artists, album and playlist pages, search, benchmarks. Playlist tracks sync one
-   playlist at a time, 25 seconds for 40. Make that parallel.
-2. **Playback.** Player shim, queue, transport bar, Now Playing, media keys, play from any list.
+   artwork, artists, album and playlist pages, search, sorting, filtering, benchmarks.
+2. **Playback.** Done: player shim, queue, transport bar, queue panel, play from any list,
+   right-click menus, Space, arrows and Return. Songs follow each other without a gap. Not
+   checked yet: media keys and the system Now Playing panel, which MusicKit should handle.
 3. **Catalog.** Catalog search, artist and album pages, recommendations, recently played.
 4. **Writes.** Add to library, favorites, ratings, create playlists and add tracks.
 5. **Release.** Icon, hardened runtime, Developer ID signing, notarization, updates.
