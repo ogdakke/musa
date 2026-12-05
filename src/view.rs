@@ -4,10 +4,10 @@
 use std::borrow::Cow;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text,
-    text_input,
+    Anim, Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row,
+    text, text_input,
 };
-use rune_kit::{Kit, MenuItem, ScrollBar, Slider, context_menu};
+use rune_kit::{Kit, MenuItem, ScrollBar, Slider, SortableItem, SortableList, context_menu};
 
 use crate::art::Size;
 use crate::model::Song;
@@ -582,7 +582,10 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
     } else if selected {
         line.fill(t.fill_selected)
     } else {
-        line.fill(Color::TRANSPARENT).hover(t.fill_hover)
+        line.fill(Color::TRANSPARENT)
+            .hover(t.fill_hover)
+            .hover_motion(Anim::INSTANT, Anim::INSTANT)
+            .hover_motion(Anim::INSTANT, Anim::INSTANT)
     };
     // A hairline above every row but the first, hidden next to a selected row. The element is
     // always there, so selecting a row changes colours and nothing else.
@@ -1056,6 +1059,7 @@ fn artists(s: &State, look: Look) -> El {
                     .radius(radius::SM)
                     .center_y()
                     .hover(t.fill_hover)
+                    .hover_motion(Anim::INSTANT, Anim::INSTANT)
                     .press_on_down()
                     .on_press_tx(move |s: &mut State, tx| {
                         tx.instant();
@@ -1148,6 +1152,7 @@ impl Message {
                     .center()
                     .fill(t.accent_fill)
                     .hover(t.fill_hover)
+                    .hover_motion(Anim::INSTANT, Anim::INSTANT)
                     .on_press(|s: &mut State| s.connect())
                     .child(text(label).font(type_::BODY_STRONG).color(t.on_accent)),
             );
@@ -1212,6 +1217,7 @@ fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, color: C
         .radius(radius::SM)
         .center()
         .hover(t.fill_hover)
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .press(t.fill_press)
         .press_on_down()
         .child(icon(glyph, size::ICON).color(color))
@@ -1392,7 +1398,51 @@ fn transport(s: &State, look: Look) -> El {
 /// The queue: now playing, what the user queued, the rest of the list, then history.
 fn queue_panel(s: &State, look: Look) -> El {
     let t = look.t;
-    let rows = col()
+    let queue = &s.player.queue;
+    let title = row()
+        .w_full()
+        .px(space::S4)
+        .pt(space::S6)
+        .pb(space::S2)
+        .window_drag()
+        .child(text("Queue").font(type_::HEADLINE).color(t.text_primary));
+    let panel = col()
+        .key("queue")
+        .w(QUEUE_W)
+        .h_full()
+        .fill(t.bg_sidebar)
+        .child(title);
+    if queue.is_empty() && queue.history.is_empty() {
+        return panel.child(
+            text("Nothing is queued. Double-click a song to play it.")
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .px(space::S4),
+        );
+    }
+    let mut list = col().w_full();
+    if let Some(entry) = &queue.current {
+        list = list
+            .child(queue_head(t, QueueHead::NowPlaying, ""))
+            .child(queue_entry(s, t, None, entry));
+    }
+    if !queue.next.is_empty() {
+        // Drag to reorder what was queued by hand.
+        let items = queue.next.iter().map(|entry| {
+            let row = queue_entry(s, t, Some(Section::Next), entry);
+            SortableItem::new(entry.tag.to_string(), entry.song.name.clone(), row)
+        });
+        let next = SortableList::<State>::new("queue-next")
+            .items(items)
+            .state(&s.sortable, |s: &mut State| &mut s.sortable)
+            .on_move(|s: &mut State, moved| {
+                s.player.queue.reorder(moved.from_index, moved.to_index);
+                s.player.sync();
+            })
+            .build(look.k);
+        list = list.child(queue_head(t, QueueHead::Next, "")).child(next);
+    }
+    let rest = col()
         .key("queue-rows")
         .w_full()
         .growth(GrowthSpec::default())
@@ -1403,43 +1453,32 @@ fn queue_panel(s: &State, look: Look) -> El {
                 let queue = &s.player.queue;
                 Cow::Owned(match s.queue_row(i) {
                     Some(QueueRow::Head(head)) => format!("queue-head-{head:?}"),
-                    Some(QueueRow::Current) => "queue-current".to_owned(),
-                    Some(QueueRow::Entry(section, n)) => {
-                        let list = match section {
-                            Section::History => &queue.history,
-                            Section::Next => &queue.next,
-                            Section::Later => &queue.later,
-                        };
-                        format!("queue-{}", list.get(n).map_or(0, |entry| entry.tag))
+                    Some(QueueRow::Entry(Section::Later, n)) => {
+                        format!("queue-{}", queue.later.get(n).map_or(0, |e| e.tag))
                     }
-                    None => format!("queue-gone-{i}"),
+                    Some(QueueRow::Entry(_, n)) => {
+                        format!("queue-{}", queue.history.get(n).map_or(0, |e| e.tag))
+                    }
+                    _ => format!("queue-gone-{i}"),
                 })
             },
-            move |s: &State, i| queue_row(s, t, i),
+            move |s: &State, i| {
+                let queue = &s.player.queue;
+                let entry = match s.queue_row(i) {
+                    Some(QueueRow::Head(head)) => return queue_head(t, head, &queue.source),
+                    Some(QueueRow::Entry(Section::Later, n)) => {
+                        queue.later.get(n).map(|e| (Section::Later, e))
+                    }
+                    Some(QueueRow::Entry(section, n)) => queue.history.get(n).map(|e| (section, e)),
+                    _ => None,
+                };
+                match entry {
+                    Some((section, entry)) => queue_entry(s, t, Some(section), entry),
+                    None => el().h(size::ROW),
+                }
+            },
         );
-    let empty = s.queue_rows() == 0;
-    let mut panel = col()
-        .key("queue")
-        .w(QUEUE_W)
-        .h_full()
-        .fill(t.bg_sidebar)
-        .child(
-            text("Queue")
-                .font(type_::HEADLINE)
-                .color(t.text_primary)
-                .px(space::S4)
-                .pt(space::S6)
-                .pb(space::S2),
-        );
-    if empty {
-        return panel.child(
-            text("Nothing is queued. Double-click a song to play it.")
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .px(space::S4),
-        );
-    }
-    panel = panel.child(
+    panel.child(
         col()
             .key("queue-scroll")
             .w_full()
@@ -1450,77 +1489,61 @@ fn queue_panel(s: &State, look: Look) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(rows)
+            .child(list.child(rest))
             .scroll_bar(look.k),
-    );
-    panel
+    )
 }
 
-fn queue_row(s: &State, t: &Theme, i: usize) -> El {
-    let queue = &s.player.queue;
-    let line = row()
+/// A heading in the queue panel. The two lists of upcoming songs can be cleared from it.
+fn queue_head(t: &Theme, head: QueueHead, source: &str) -> El {
+    let title = match head {
+        QueueHead::NowPlaying => "Now Playing".to_owned(),
+        QueueHead::Next => "Up Next".to_owned(),
+        QueueHead::Later if source.is_empty() => "Next".to_owned(),
+        QueueHead::Later => format!("Next From {source}"),
+        QueueHead::History => "History".to_owned(),
+    };
+    let mut line = row()
+        .key(format!("queue-head-{head:?}"))
         .w_full()
         .h(size::ROW)
         .px(space::S2)
         .gap(space::S2)
-        .center_y();
-    let (section, n, song) = match s.queue_row(i) {
-        Some(QueueRow::Head(head)) => {
-            let title = match head {
-                QueueHead::NowPlaying => "Now Playing".to_owned(),
-                QueueHead::Next => "Up Next".to_owned(),
-                QueueHead::Later if queue.source.is_empty() => "Next".to_owned(),
-                QueueHead::Later => format!("Next From {}", queue.source),
-                QueueHead::History => "History".to_owned(),
-            };
-            let mut head_row = line.child(
-                text(title)
-                    .font(type_::SECTION)
-                    .color(t.text_secondary)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
-            if matches!(head, QueueHead::Next | QueueHead::Later) {
-                head_row = head_row.child(
-                    text("Clear")
-                        .key(format!("queue-clear-{head:?}"))
-                        .role("button")
-                        .label("Clear")
-                        .font(type_::SECTION)
-                        .color(t.accent)
-                        .press_on_down()
-                        .on_press_tx(move |s: &mut State, tx| {
-                            tx.instant();
-                            if head == QueueHead::Next {
-                                s.player.queue.clear_next();
-                            } else {
-                                s.player.queue.clear_later();
-                            }
-                            s.player.sync();
-                        }),
-                );
-            }
-            return head_row;
-        }
-        Some(QueueRow::Current) => match &queue.current {
-            Some(entry) => (None, 0, &entry.song),
-            None => return line,
-        },
-        Some(QueueRow::Entry(section, n)) => {
-            let list = match section {
-                Section::History => &queue.history,
-                Section::Next => &queue.next,
-                Section::Later => &queue.later,
-            };
-            match list.get(n) {
-                Some(entry) => (Some(section), n, &entry.song),
-                None => return line,
-            }
-        }
-        None => return line,
-    };
-    let current = section.is_none();
+        .center_y()
+        .child(
+            text(title)
+                .font(type_::SECTION)
+                .color(t.text_secondary)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if matches!(head, QueueHead::Next | QueueHead::Later) {
+        line = line.child(
+            text("Clear")
+                .key(format!("queue-clear-{head:?}"))
+                .role("button")
+                .label("Clear")
+                .font(type_::SECTION)
+                .color(t.accent)
+                .press_on_down()
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.instant();
+                    if head == QueueHead::Next {
+                        s.player.queue.clear_next();
+                    } else {
+                        s.player.queue.clear_later();
+                    }
+                    s.player.sync();
+                }),
+        );
+    }
+    line
+}
+
+/// One song in the queue panel. `section` is None for the song that is playing.
+fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::queue::Entry) -> El {
+    let (song, tag) = (&entry.song, entry.tag);
     let titles = col()
         .grow(1.0)
         .min_w(0.0)
@@ -1528,7 +1551,11 @@ fn queue_row(s: &State, t: &Theme, i: usize) -> El {
         .child(
             text(song.name.clone())
                 .font(type_::BODY)
-                .color(if current { t.accent } else { t.text_primary })
+                .color(if section.is_none() {
+                    t.accent
+                } else {
+                    t.text_primary
+                })
                 .truncate(),
         )
         .child(
@@ -1537,11 +1564,22 @@ fn queue_row(s: &State, t: &Theme, i: usize) -> El {
                 .color(t.text_secondary)
                 .truncate(),
         );
-    let mut line = line
+    let mut line = row()
+        .key(if section.is_none() {
+            "queue-current".to_owned()
+        } else {
+            format!("queue-{tag}")
+        })
         .role("row")
         .label(song.name.clone())
+        .w_full()
+        .h(size::ROW)
+        .px(space::S2)
+        .gap(space::S2)
+        .center_y()
         .radius(radius::SM)
         .hover(t.fill_hover)
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .hover_group_pointer()
         .child(artwork(
             s,
@@ -1553,31 +1591,39 @@ fn queue_row(s: &State, t: &Theme, i: usize) -> El {
         ))
         .child(titles);
     let Some(section) = section else { return line };
+    // Handlers look the song up by tag: the queue may have moved since this row was drawn.
     line = line.on_double_press_tx(move |s: &mut State, tx| {
         tx.instant();
-        s.player.jump(section, n);
+        if let Some(n) = s.player.queue.find(section, tag) {
+            s.player.jump(section, n);
+        }
     });
-    // Shown while the pointer is over the row.
     let tool = |key: String, label: &str, glyph: &'static Icon| {
         icon_button(t, &key, label, glyph, t.text_secondary).group_opacity(0.0, 1.0)
     };
-    if section != Section::Next || n > 0 {
+    let first_queued =
+        section == Section::Next && s.player.queue.next.first().is_some_and(|e| e.tag == tag);
+    if !first_queued {
         line = line.child(
-            tool(format!("queue-up-{i}"), "Play Next", &icons::UP).on_press_tx(
+            tool(format!("queue-up-{tag}"), "Play Next", &icons::UP).on_press_tx(
                 move |s: &mut State, tx| {
                     tx.instant();
-                    s.player.queue.promote(section, n);
-                    s.player.sync();
+                    if let Some(n) = s.player.queue.find(section, tag) {
+                        s.player.queue.promote(section, n);
+                        s.player.sync();
+                    }
                 },
             ),
         );
     }
     line.child(
-        tool(format!("queue-remove-{i}"), "Remove", &icons::CLOSE).on_press_tx(
+        tool(format!("queue-remove-{tag}"), "Remove", &icons::CLOSE).on_press_tx(
             move |s: &mut State, tx| {
                 tx.instant();
-                s.player.queue.remove(section, n);
-                s.player.sync();
+                if let Some(n) = s.player.queue.find(section, tag) {
+                    s.player.queue.remove(section, n);
+                    s.player.sync();
+                }
             },
         ),
     )

@@ -51,12 +51,14 @@ the sizes against it. To update, copy the two files from the design system again
 
 Not built yet from the design system:
 
-- Play and More buttons over a tile.
-- Artwork fading in when it arrives late. It appears at once today.
-- The moving bars beside the playing song. Its title is in the accent colour instead.
-- Selected rows turning grey when the list loses focus. They stay red.
-- Menus and the scrubber use rune-kit's neutral look, not Musa's tokens.
-- Tab between the sidebar, the list and the transport bar.
+- Tab between the sidebar, the list and the transport bar. Rune's own Tab order applies.
+- Reduce Motion. The bars still move and late covers still fade.
+
+Where the app differs on purpose:
+
+- Hover is instant on every row and button. The design system allows a short fade.
+- A selected row is red while the list is the last thing used and grey after, which stands
+  in for keyboard focus.
 
 Where the app can't follow it:
 
@@ -93,7 +95,10 @@ lets it do more than the system queue:
 - A list gives the queue at most 1,000 songs, so starting playback costs the same in a
   library of any size.
 
-Not built yet: dragging to reorder Up Next.
+- Drag a song in Up Next to reorder it.
+- The menu says Play Next and Add to Queue.
+- A playlist opens newest first. Apple gives no date for a playlist track, but a playlist
+  grows at its end, so its order is the order songs were added. Click Date Added to flip it.
 
 ## How sign-in works
 

@@ -282,16 +282,18 @@ fn the_queue_panel_lists_and_edits_what_is_coming() {
     let state = &rt.state;
     assert_eq!(
         state.queue_rows(),
-        2 + 3 + 10,
-        "now playing, two queued, nine left on the album, three headings"
+        10,
+        "nine left on the album under one heading"
     );
     assert_eq!(
-        state.queue_row(3),
-        Some(musa::QueueRow::Entry(musa::queue::Section::Next, 0))
+        state.queue_row(1),
+        Some(musa::QueueRow::Entry(musa::queue::Section::Later, 0))
     );
+    assert_eq!(state.player.queue.next.len(), 2);
     assert!(rt.find("queue-current").is_some());
     // Remove the first hand-queued song, then clear the rest of the album.
-    rt.click("queue-remove-3");
+    let first = rt.state.player.queue.next[0].tag;
+    rt.click(&format!("queue-remove-{first}"));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.player.queue.next.len(), 1);
     rt.click("queue-clear-Later");

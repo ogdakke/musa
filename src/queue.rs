@@ -222,6 +222,17 @@ impl Queue {
         true
     }
 
+    /// Where the entry tagged `tag` is in `section` now. Handlers find their song this way, so
+    /// a click lands on the right one even if the queue moved since the row was drawn.
+    pub fn find(&self, section: Section, tag: u64) -> Option<usize> {
+        let list = match section {
+            Section::History => &self.history,
+            Section::Next => &self.next,
+            Section::Later => &self.later,
+        };
+        list.iter().position(|entry| entry.tag == tag)
+    }
+
     pub fn remove(&mut self, section: Section, i: usize) {
         let list = match section {
             Section::History => &mut self.history,

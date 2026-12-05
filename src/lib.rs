@@ -384,23 +384,19 @@ impl State {
         }
     }
 
-    /// How many rows the queue panel has.
+    /// How many rows the long part of the queue panel has: the rest of the list and history,
+    /// each under a heading. Now Playing and Up Next are drawn above it.
     pub fn queue_rows(&self) -> usize {
         let queue = &self.player.queue;
         let section = |len: usize| if len == 0 { 0 } else { len + 1 };
-        section(usize::from(queue.current.is_some()))
-            + section(queue.next.len())
-            + section(queue.later.len())
-            + section(queue.history.len())
+        section(queue.later.len()) + section(queue.history.len())
     }
 
-    /// Row `i` of the queue panel: now playing, what the user queued, the rest of the list,
-    /// then history with the latest first.
+    /// Row `i` of the long part of the queue panel: the rest of the list, then history with
+    /// the latest first.
     pub fn queue_row(&self, mut i: usize) -> Option<QueueRow> {
         let queue = &self.player.queue;
         let sections = [
-            (QueueHead::NowPlaying, usize::from(queue.current.is_some())),
-            (QueueHead::Next, queue.next.len()),
             (QueueHead::Later, queue.later.len()),
             (QueueHead::History, queue.history.len()),
         ];
