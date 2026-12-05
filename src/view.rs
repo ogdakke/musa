@@ -2665,10 +2665,7 @@ fn transport(s: &State, look: Look, content_w: f32) -> El {
             toggle(s.queue_open),
             false,
         ),
-        |s| {
-            s.queue_open = !s.queue_open;
-            s.rev += 1;
-        },
+        |s| s.toggle_queue(),
     );
     let width = (content_w - 2.0 * space::S6).clamp(360.0, 760.0);
     row()

@@ -53,12 +53,16 @@ fn library() -> Library {
 }
 
 fn runtime(lib: Library) -> Runtime<State> {
+    runtime_with(lib, musa::prefs::Prefs::in_memory())
+}
+
+fn runtime_with(lib: Library, prefs: musa::prefs::Prefs) -> Runtime<State> {
     let dir = std::env::temp_dir().join(format!("musa-ui-test-{}", std::process::id()));
     let mut rt = musa::app(
         move || Boot {
             lib,
             auth: AuthStatus::NotDetermined,
-            prefs: musa::prefs::Prefs::in_memory(),
+            prefs,
             player: musa::player::Player::silent(),
             home: musa::home::Home::default(),
             albums: musa::albums::Albums::default(),
@@ -87,6 +91,48 @@ fn an_empty_library_offers_to_connect() {
     let rt = runtime(Library::default());
     assert!(rt.find("connect").is_some());
     assert!(rt.find("nav-Songs").is_none());
+}
+
+#[test]
+fn launch_reopens_the_last_page_scrolled_where_it_was() {
+    let mut prefs = musa::prefs::Prefs::in_memory();
+    prefs.page = Some(Nav::Songs);
+    prefs.page_scroll = 120.0;
+    prefs.queue_open = true;
+    let rt = runtime_with(library(), prefs);
+    assert_eq!(rt.state.nav, Nav::Songs);
+    assert_eq!(rt.state.scroll_y.get(), 120.0);
+    assert!(rt.state.queue_open);
+    assert!(rt.state.back.is_empty(), "a reopened page has no history");
+}
+
+#[test]
+fn launch_reopens_a_playlist() {
+    let mut prefs = musa::prefs::Prefs::in_memory();
+    prefs.page = Some(Nav::Playlist("p.1".into()));
+    let rt = runtime_with(library(), prefs);
+    assert_eq!(rt.state.nav, Nav::Playlist("p.1".into()));
+    assert_eq!(rt.state.track_count(), 3);
+}
+
+#[test]
+fn a_page_that_has_gone_reopens_as_recently_added() {
+    let mut prefs = musa::prefs::Prefs::in_memory();
+    prefs.page = Some(Nav::Playlist("p.gone".into()));
+    prefs.page_scroll = 120.0;
+    let rt = runtime_with(library(), prefs);
+    assert_eq!(rt.state.nav, Nav::RecentlyAdded);
+    assert_eq!(rt.state.scroll_y.get(), 0.0);
+}
+
+#[test]
+fn going_somewhere_remembers_it_for_the_next_launch() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Albums);
+    assert_eq!(rt.state.prefs.page, Some(Nav::Albums));
+    rt.click("queue-button");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.prefs.queue_open);
 }
 
 #[test]

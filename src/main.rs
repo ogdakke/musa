@@ -388,9 +388,10 @@ fn main() {
     // the library.
     // MusicKit only plays inside the signed bundle. A bare binary, as `cargo run` and `--snap`
     // use, moves the queue without sound and saves nothing.
+    let snap = args.iter().any(|arg| arg == "--snap");
     let in_bundle = std::env::current_exe()
         .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
-        && !args.iter().any(|arg| arg == "--snap");
+        && !snap;
     let boot = std::thread::spawn(move || {
         let lib = store::Store::open(&sync::cache_path())
             .and_then(|store| sync::load_library(&store))
@@ -399,6 +400,7 @@ fn main() {
         let auth = musickit::auth_status();
         rune::marks::mark("musa.boot.auth");
         let prefs = musa::prefs::Prefs::load(musa::prefs::Prefs::default_path());
+        let prefs = if snap { prefs.detached() } else { prefs };
         let player = if in_bundle {
             let path = musa::player::Saved::default_path();
             musa::player::Player::restored(musa::player::Saved::load(&path), path)

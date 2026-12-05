@@ -322,8 +322,50 @@ impl State {
             sync_error: None,
             handle,
         };
-        state.refresh();
+        state.reopen();
         state
+    }
+
+    /// Opens the page that was on screen when Musa last ran, scrolled where it was, with the
+    /// Playing Next panel as it was. A page that has gone since, such as a deleted playlist,
+    /// gives Recently Added.
+    fn reopen(&mut self) {
+        self.queue_open = self.prefs.queue_open;
+        let saved = self.prefs.page.clone().filter(|nav| self.can_show(nav));
+        let scroll = self.prefs.page_scroll;
+        self.show(saved.clone().unwrap_or(Nav::RecentlyAdded));
+        if saved.is_some() {
+            self.restore_scroll = (scroll > 0.0).then_some(scroll);
+        }
+    }
+
+    /// Whether `nav` has something to show: its album, playlist or catalogue item is known.
+    fn can_show(&self, nav: &Nav) -> bool {
+        match nav {
+            Nav::Album(id) => self.lib.album(id).is_some(),
+            Nav::Playlist(id) => self.lib.playlist(id).is_some(),
+            Nav::Remote(id) => self.remote_item(id).is_some(),
+            _ => true,
+        }
+    }
+
+    /// Shows or hides the Playing Next panel, and remembers which for the next launch.
+    pub fn toggle_queue(&mut self) {
+        self.queue_open = !self.queue_open;
+        self.prefs.queue_open = self.queue_open;
+        self.prefs.save();
+        self.rev += 1;
+    }
+
+    /// Writes what the next launch reopens: the page on screen and how far it is scrolled.
+    /// Runs as the app quits, so it writes before returning.
+    pub fn save_on_quit(&mut self) {
+        // A search scrolls its results, not the page under it.
+        self.prefs.page_scroll = match self.query() {
+            Some(_) => 0.0,
+            None => self.scroll_y.get(),
+        };
+        self.prefs.save_now();
     }
 
     /// The search text, if the user is searching.
@@ -802,6 +844,11 @@ impl State {
         self.want_album();
         self.want_artist();
         self.want_top();
+        if self.prefs.page.as_ref() != Some(&self.nav) {
+            self.prefs.page = Some(self.nav.clone());
+            self.prefs.page_scroll = 0.0;
+            self.prefs.save();
+        }
     }
 
     /// The name the track list on screen keeps its sort under.
@@ -1120,12 +1167,10 @@ impl State {
     /// The list the playing song came from, if it can still be shown.
     pub fn playing_from(&self) -> Option<&Nav> {
         self.player.current()?;
-        self.prefs.playing_from.as_ref().filter(|nav| match nav {
-            Nav::Album(id) => self.lib.album(id).is_some(),
-            Nav::Playlist(id) => self.lib.playlist(id).is_some(),
-            Nav::Remote(id) => self.remote_item(id).is_some(),
-            _ => true,
-        })
+        self.prefs
+            .playing_from
+            .as_ref()
+            .filter(|nav| self.can_show(nav))
     }
 
     /// "Show in": opens the list the playing song came from, with the song selected and in
@@ -1612,7 +1657,8 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     // The compositor draws the player's glass. Everything else is Rune's own pass.
     let app = App::new(spec)
         .chrome(chrome)
-        .compositor(glass::Glass::default());
+        .compositor(glass::Glass::default())
+        .on_quit(|s, _| s.save_on_quit());
     let handle = app.handle();
     app.init(move || State::new(boot(), art_dir, handle))
 }
