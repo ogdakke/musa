@@ -695,7 +695,13 @@ impl Client {
     }
 
     pub fn library_songs(&self) -> Result<Vec<Song>, Error> {
-        self.all("/v1/me/library/songs", "&include=albums", song)
+        // Newest addition first. Apple sorts by the date a song was added but doesn't say
+        // what the date is.
+        self.all(
+            "/v1/me/library/songs",
+            "&include=albums&sort=-dateAdded",
+            song,
+        )
     }
 
     pub fn library_albums(&self) -> Result<Vec<Album>, Error> {

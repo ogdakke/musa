@@ -45,6 +45,8 @@ fn library() -> Library {
             albums,
             playlists,
             artists: Vec::new(),
+            in_added_order: true,
+            seen: Vec::new(),
         },
         tracks,
     )
@@ -184,8 +186,8 @@ fn a_column_heading_sorts_and_the_sort_is_remembered() {
     };
     assert_eq!(
         first(&rt),
-        "Song 270",
-        "newest album first, in track order, until a column is chosen"
+        "Song 0",
+        "newest addition first, in Apple's order, until a column is chosen"
     );
     rt.click("sort-Title");
     rt.frame(1.0 / 60.0);

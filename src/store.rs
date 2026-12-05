@@ -45,11 +45,22 @@ pub struct Store {
 /// Everything the library views draw from, read in one go at launch.
 #[derive(Default)]
 pub struct Snapshot {
+    /// Newest addition first when `in_added_order`, as Apple sorts them.
     pub songs: Vec<Song>,
     pub albums: Vec<Album>,
     pub playlists: Vec<Playlist>,
     pub artists: Vec<Artist>,
+    /// When each song was first seen in the library, in step with `songs`: an ISO date-time,
+    /// or empty for songs that were there when Musa started keeping track. Apple gives no
+    /// date for a song, only the order songs were added in.
+    pub seen: Vec<String>,
+    /// Whether `songs` is in the order they were added. A cache from before it was isn't
+    /// until its next sync.
+    pub in_added_order: bool,
 }
+
+/// Now, as Apple writes dates: `2026-12-05T18:10:32Z`.
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
 fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Song> {
     Ok(Song {
@@ -93,15 +104,29 @@ impl Store {
             db.execute_batch(SCHEMA)?;
             db.pragma_update(None, "user_version", VERSION)?;
         }
+        // Kept across library refreshes, so they are made here and never dropped with them.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS song_seen (id TEXT PRIMARY KEY, at TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;",
+        )?;
         Ok(Self { db })
     }
 
     pub fn snapshot(&self) -> rusqlite::Result<Snapshot> {
-        let songs = self
+        let columns: Vec<String> = SONG_COLUMNS.split(", ").map(|c| format!("s.{c}")).collect();
+        let rows: Vec<(Song, String)> = self
             .db
-            .prepare(&format!("SELECT {SONG_COLUMNS} FROM songs ORDER BY pos"))?
-            .query_map([], song_from_row)?
+            .prepare(&format!(
+                "SELECT {}, IFNULL(seen.at, '') FROM songs s LEFT JOIN song_seen seen ON seen.id = s.id ORDER BY s.pos",
+                columns.join(", ")
+            ))?
+            .query_map([], |row| Ok((song_from_row(row)?, row.get(13)?)))?
             .collect::<Result<_, _>>()?;
+        let (songs, seen) = rows.into_iter().unzip();
+        let in_added_order = self
+            .db
+            .prepare("SELECT 1 FROM meta WHERE key = 'songs in added order'")?
+            .exists([])?;
         let albums = self
             .db
             .prepare(
@@ -148,6 +173,8 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(Snapshot {
+            seen,
+            in_added_order,
             songs,
             albums,
             playlists,
@@ -225,6 +252,25 @@ impl Store {
             "DELETE FROM playlist_tracks WHERE playlist_id NOT IN (SELECT id FROM playlists);
              DROP TABLE kept;",
         )?;
+        // A song not seen before was added since the last sync. On the first sync that keeps
+        // track, every song was there already and its date isn't known.
+        let tracking = tx
+            .prepare("SELECT 1 FROM meta WHERE key = 'seen since'")?
+            .exists([])?;
+        let at = if tracking { NOW } else { "''" };
+        tx.execute_batch(&format!(
+            "INSERT OR IGNORE INTO song_seen SELECT id, {at} FROM songs;
+             DELETE FROM song_seen WHERE id NOT IN (SELECT id FROM songs);
+             INSERT OR IGNORE INTO meta VALUES ('seen since', {NOW});"
+        ))?;
+        if new.in_added_order {
+            tx.execute(
+                "INSERT OR IGNORE INTO meta VALUES ('songs in added order', '')",
+                [],
+            )?;
+        } else {
+            tx.execute("DELETE FROM meta WHERE key = 'songs in added order'", [])?;
+        }
         tx.commit()
     }
 
@@ -339,20 +385,31 @@ impl Store {
         self.replace_playlist_tracks(&p.id, tracks)
     }
 
-    /// Adds songs and albums the user just added to the library, after the rest. Ones already
-    /// cached are skipped.
+    /// Adds songs and albums the user just added to the library: the songs first, as the
+    /// newest additions, the albums after the rest. Ones already cached are skipped.
     pub fn add_to_library(&mut self, songs: &[Song], albums: &[Album]) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
         {
             let mut known = tx.prepare("SELECT 1 FROM songs WHERE id = ?1")?;
-            let mut insert = tx.prepare(&format!(
-                "INSERT INTO songs (pos, {SONG_COLUMNS}) VALUES ((SELECT IFNULL(MAX(pos) + 1, 0) FROM songs),?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"
-            ))?;
+            let mut fresh: Vec<&Song> = Vec::new();
             for s in songs {
-                if known.exists([&s.id])? {
-                    continue;
+                if !known.exists([&s.id])? && !fresh.iter().any(|f| f.id == s.id) {
+                    fresh.push(s);
                 }
+            }
+            // Room at the top. Two steps, so no two rows hold the same place on the way.
+            tx.execute("UPDATE songs SET pos = -pos - 1", [])?;
+            tx.execute("UPDATE songs SET pos = -pos - 1 + ?1", [fresh.len() as i64])?;
+            let mut insert = tx.prepare(&format!(
+                "INSERT INTO songs (pos, {SONG_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+            ))?;
+            let mut seen = tx.prepare(&format!(
+                "INSERT OR REPLACE INTO song_seen VALUES (?1, {NOW})"
+            ))?;
+            for (pos, s) in fresh.into_iter().enumerate() {
+                seen.execute([&s.id])?;
                 insert.execute(params![
+                    pos as i64,
                     s.id,
                     s.name,
                     s.artist,
@@ -416,6 +473,48 @@ mod tests {
     }
 
     #[test]
+    fn a_song_is_dated_from_the_sync_that_first_sees_it() {
+        let mut store = Store::in_memory().unwrap();
+        let sync = |songs: &[&str]| Snapshot {
+            songs: songs.iter().map(|id| song(id)).collect(),
+            in_added_order: true,
+            ..Snapshot::default()
+        };
+        store.replace_library(&sync(&["i.2", "i.1"])).unwrap();
+        let first = store.snapshot().unwrap();
+        assert!(first.in_added_order);
+        assert_eq!(
+            first.seen,
+            ["", ""],
+            "there before Musa kept track: unknown"
+        );
+        store
+            .replace_library(&sync(&["i.3", "i.2", "i.1"]))
+            .unwrap();
+        let second = store.snapshot().unwrap();
+        assert!(
+            second.seen[0].starts_with("20"),
+            "new since: {:?}",
+            second.seen
+        );
+        assert_eq!(second.seen[1..], ["", ""]);
+        // Added from Musa: at the top, dated now.
+        store.add_to_library(&[song("i.4")], &[]).unwrap();
+        let third = store.snapshot().unwrap();
+        let ids: Vec<&str> = third.songs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["i.4", "i.3", "i.2", "i.1"]);
+        assert!(third.seen[0].starts_with("20"));
+        // A sync in the old order says so.
+        store
+            .replace_library(&Snapshot {
+                in_added_order: false,
+                ..sync(&["i.1"])
+            })
+            .unwrap();
+        assert!(!store.snapshot().unwrap().in_added_order);
+    }
+
+    #[test]
     fn a_new_playlist_goes_in_at_its_place_and_library_adds_skip_what_is_cached() {
         let mut store = Store::in_memory().unwrap();
         let snapshot = Snapshot {
@@ -442,7 +541,7 @@ mod tests {
             .into_iter()
             .map(|s| s.id)
             .collect();
-        assert_eq!(ids, ["i.1", "i.2"]);
+        assert_eq!(ids, ["i.2", "i.1"], "the new song is the newest addition");
     }
 
     #[test]
@@ -460,6 +559,7 @@ mod tests {
                 id: "r.1".into(),
                 name: "A".into(),
             }],
+            ..Snapshot::default()
         };
         store.replace_library(&snapshot).unwrap();
         let read = store.snapshot().unwrap();

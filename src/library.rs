@@ -26,9 +26,8 @@ pub struct Library {
     /// Each song's place when the library is sorted by title, artist and album. Sorting any
     /// list of songs is then a sort of small integers.
     ranks: [Vec<u32>; 4],
-    /// Each song's album as an index into `albums`, or `u32::MAX`. Apple gives a date added
-    /// for albums only, so a song takes its album's.
-    song_album: Vec<u32>,
+    /// The day each song was added, as `YYYY-MM-DD`, or empty. See [`added_days`].
+    added: Vec<String>,
     /// "track-0", "track-1" and so on, one for every row a track list can have. A list of
     /// 50,000 rows asks for every key when it changes, so the keys are made once.
     pub row_keys: Vec<String>,
@@ -55,6 +54,37 @@ fn ranks(songs: &[Song], key: impl Fn(&Song) -> String) -> Vec<u32> {
         rank[i as usize] = place as u32;
     }
     rank
+}
+
+/// `YYYY-MM-DD` of an ISO date-time.
+fn day_of(iso: &str) -> &str {
+    iso.get(..10).unwrap_or(iso)
+}
+
+/// The day each song was added, for songs in the order they were added, newest first.
+///
+/// Apple gives the order but no dates. A song Musa saw arrive has the time it was first seen.
+/// For one that was there before, the best known is its album's date: the album was added with
+/// its first song, so no song of it is older. Either way a song is no older than one added
+/// before it, so the dates never go back in time down the list.
+pub fn added_days<'a>(
+    songs: &'a [Song],
+    seen: &'a [String],
+    album_added: impl Fn(&'a Song) -> &'a str,
+) -> Vec<String> {
+    let mut days = vec![String::new(); songs.len()];
+    let mut floor = "";
+    for i in (0..songs.len()).rev() {
+        let own = match seen.get(i).map(String::as_str) {
+            Some(at) if !at.is_empty() => at,
+            _ => album_added(&songs[i]),
+        };
+        if own > floor {
+            floor = own;
+        }
+        days[i] = day_of(floor).to_owned();
+    }
+    days
 }
 
 /// The words of a filter or search, lowercased.
@@ -99,6 +129,8 @@ impl Library {
             albums,
             playlists,
             artists,
+            seen,
+            in_added_order,
         } = snapshot;
         let album_haystacks = albums
             .iter()
@@ -131,28 +163,33 @@ impl Library {
             .enumerate()
             .map(|(i, a)| (a.id.as_str(), i as u32))
             .collect();
-        let song_album: Vec<u32> = songs
-            .iter()
-            .map(|s| {
-                album_at
-                    .get(s.album_id.as_str())
-                    .copied()
-                    .unwrap_or(u32::MAX)
-            })
-            .collect();
-        // Newest album first, then the album's songs in track order. Dates are ISO text, so
-        // flipping every byte sorts them newest first.
-        let added = |s: &Song| {
-            let date = album_at
+        let album_added = |s: &Song| {
+            album_at
                 .get(s.album_id.as_str())
-                .map_or("", |&a| albums[a as usize].date_added.as_str());
-            let newest_first: String = date.bytes().map(|b| (255 - b) as char).collect();
-            format!(
-                "{newest_first:\u{ff}<24}\n{}\n{:02}{:04}",
-                s.album_id, s.disc_no, s.track_no
-            )
+                .map_or("", |&a| albums[a as usize].date_added.as_str())
         };
-        let by_added = ranks(&songs, added);
+        let (added, by_added) = if in_added_order {
+            // Apple's order is the order songs were added: newest first.
+            let days = added_days(&songs, &seen, album_added);
+            (days, (0..songs.len() as u32).collect())
+        } else {
+            // A cache from before Musa kept that order: by album, newest album first, then the
+            // album's songs in track order. Dates are ISO text, so flipping every byte sorts
+            // them newest first.
+            let by_album = |s: &Song| {
+                let newest_first: String =
+                    album_added(s).bytes().map(|b| (255 - b) as char).collect();
+                format!(
+                    "{newest_first:\u{ff}<24}\n{}\n{:02}{:04}",
+                    s.album_id, s.disc_no, s.track_no
+                )
+            };
+            let days = songs
+                .iter()
+                .map(|s| day_of(album_added(s)).to_owned())
+                .collect();
+            (days, ranks(&songs, by_album))
+        };
         let rows = playlist_tracks
             .values()
             .map(Vec::len)
@@ -202,7 +239,7 @@ impl Library {
             album_songs,
             recent_albums,
             ranks,
-            song_album,
+            added,
             row_keys,
             artist_art,
         }
@@ -321,10 +358,7 @@ impl Library {
 
     /// The day song `i` of the library was added, as `YYYY-MM-DD`, or empty.
     pub fn song_added(&self, i: u32) -> &str {
-        let album = self.song_album.get(i as usize).copied().unwrap_or(u32::MAX);
-        self.albums
-            .get(album as usize)
-            .map_or("", |a| a.date_added.get(..10).unwrap_or(&a.date_added))
+        self.added.get(i as usize).map_or("", String::as_str)
     }
 
     pub fn album_songs(&self, album_id: &str) -> &[u32] {
@@ -350,6 +384,63 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_added_to_an_old_album_is_dated_by_when_it_came_not_by_its_album() {
+        // Newest first, as Apple orders them. "late" joined album A long after "early" did.
+        let songs = vec![
+            song("late", "x", "A", 2),
+            song("other", "x", "B", 1),
+            song("early", "x", "A", 1),
+        ];
+        let album = |s: &Song| match s.album_id.as_str() {
+            "A" => "2025-01-01T00:00:00Z",
+            _ => "2026-03-01T00:00:00Z",
+        };
+        // Musa saw "late" arrive; the others were there before it kept track.
+        let seen = vec![
+            "2026-12-05T18:00:00Z".to_owned(),
+            String::new(),
+            String::new(),
+        ];
+        assert_eq!(
+            added_days(&songs, &seen, album),
+            ["2026-12-05", "2026-03-01", "2025-01-01"]
+        );
+        // Not seen arriving either: no older than the song added before it.
+        let unknown = vec![String::new(); 3];
+        assert_eq!(
+            added_days(&songs, &unknown, album),
+            ["2026-03-01", "2026-03-01", "2025-01-01"],
+            "never back in time down the list"
+        );
+    }
+
+    #[test]
+    fn date_added_keeps_apples_order_instead_of_grouping_albums() {
+        let songs = vec![
+            song("late", "x", "A", 2),
+            song("other", "x", "B", 1),
+            song("early", "x", "A", 1),
+        ];
+        let lib = Library::new(
+            Snapshot {
+                songs,
+                in_added_order: true,
+                ..Snapshot::default()
+            },
+            HashMap::new(),
+        );
+        let mut order = vec![2, 0, 1];
+        lib.sort(
+            &mut order,
+            Sort {
+                key: SortKey::Added,
+                descending: false,
+            },
+        );
+        assert_eq!(order, [0, 1, 2], "album A's two songs stay apart");
+    }
 
     fn song(name: &str, artist: &str, album_id: &str, track_no: u32) -> Song {
         Song {

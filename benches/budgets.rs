@@ -81,6 +81,8 @@ fn snapshot() -> Snapshot {
         albums,
         playlists,
         artists,
+        in_added_order: true,
+        seen: Vec::new(),
     }
 }
 
