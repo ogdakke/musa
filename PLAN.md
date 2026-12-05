@@ -76,8 +76,13 @@ Where the app differs because the user asked:
 - A selected row is red while the list is the last thing used and grey after, which stands
   in for keyboard focus.
 - The player is a liquid glass capsule floating over the bottom of the content, drawn by
-  `rune-fx`'s lens through the compositor in `src/glass.rs`. The design system has a fixed
-  TransportBar. The controls inside follow its spec.
+  `rune-fx`'s lens through the compositor in `src/glass.rs`, with no shadow. It is laid out
+  as Apple Music's: controls, artwork, title, artist and album, More, a thin progress line.
+  On the scrubber the song steps back, the bar thickens and the times show. The design
+  system has a fixed TransportBar with a thumb on its slider.
+- Every artist's and album's name is a link, wherever it is printed.
+- No rubber banding yet. Rune only stretches scroll views in its synthesized trackpad mode,
+  whose curve can't be set from the app. Turning it on also delayed page swipes.
 - The artist picture stays behind the page and blurs progressively. An artwork worker makes
   two small blurred copies once and keeps them on disk (`src/art.rs`). The page lays them
   over the sharp picture with `src/shaders/fade_down.wgsl`, one texture read per pixel.
