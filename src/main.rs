@@ -56,46 +56,68 @@ fn sync_cli() -> Result<(), sync::SyncError> {
     Ok(())
 }
 
-/// Plays the newest song for a few seconds, seeks near its end to see the next one take over,
-/// then stops. Prints every player event.
+/// Drives the real player the way the app does: play a list, skip, skip twice fast, pause.
+/// Prints where the player and the queue stand after each step, how many reports arrived and
+/// the longest the main thread went without running.
 fn play_test() {
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
     let lib = store::Store::open(&sync::cache_path())
         .and_then(|store| sync::load_library(&store))
         .unwrap_or_default();
-    let item = |tag: u64, song: &musa::model::Song| musickit::PlayItem {
-        tag,
-        id: song.id.clone(),
-        catalog_id: song.catalog_id.clone(),
-        name: song.name.clone(),
-        artist: song.artist.clone(),
-        album: song.album.clone(),
-        duration_ms: song.duration_ms,
-    };
-    let (Some(first), Some(second), Some(third)) =
-        (lib.songs.first(), lib.songs.get(1), lib.songs.get(2))
-    else {
-        println!("FAILED: the cache has fewer than three songs");
+    if lib.songs.len() < 6 {
+        println!("FAILED: the cache has fewer than six songs");
         return;
+    }
+    let path = std::env::temp_dir().join(format!("musa-play-test-{}.json", std::process::id()));
+    let player = Arc::new(Mutex::new(musa::player::Player::restored(
+        musa::player::Saved::default(),
+        path.clone(),
+    )));
+    let events = Arc::new(AtomicU64::new(0));
+    let (shared, count) = (player.clone(), events.clone());
+    musickit::player_start(move |event| {
+        count.fetch_add(1, Ordering::Relaxed);
+        shared.lock().unwrap().on_event(&event);
+    });
+    let started = Instant::now();
+    let report = |step: &str| {
+        let player = player.lock().unwrap();
+        println!(
+            "{:>5.1}s {step}: {:?} \"{}\" at {:.0}s, {} reports so far",
+            started.elapsed().as_secs_f64(),
+            player.status,
+            player.current().map_or("", |song| song.name.as_str()),
+            player.position(),
+            events.load(Ordering::Relaxed),
+        );
     };
-    musickit::player_start(|event| println!("event: {event:?}"));
-    println!(
-        "play: {} ({} ms), then {}",
-        first.name, first.duration_ms, second.name
-    );
-    musickit::player_play(1, &[item(1, first), item(2, second)], 0.0, true);
-    std::thread::sleep(Duration::from_secs(5));
-    println!("replace next with: {}", third.name);
-    musickit::player_set_next(&[item(3, third)]);
+    player
+        .lock()
+        .unwrap()
+        .play_list(lib.songs[..6].to_vec(), 0, "Test");
+    std::thread::sleep(Duration::from_secs(4));
+    report("played 4 seconds");
+    player.lock().unwrap().next();
+    std::thread::sleep(Duration::from_secs(4));
+    report("skipped once");
+    player.lock().unwrap().next();
+    std::thread::sleep(Duration::from_millis(150));
+    player.lock().unwrap().next();
+    std::thread::sleep(Duration::from_secs(4));
+    report("skipped twice fast");
+    player.lock().unwrap().previous();
+    std::thread::sleep(Duration::from_millis(100));
+    player.lock().unwrap().previous();
+    std::thread::sleep(Duration::from_secs(4));
+    report("previous twice");
+    player.lock().unwrap().toggle();
     std::thread::sleep(Duration::from_secs(1));
-    println!("seek to 3 seconds before the end");
-    musickit::player_seek(f64::from(first.duration_ms) / 1000.0 - 3.0);
-    std::thread::sleep(Duration::from_secs(6));
-    println!("pause");
-    musickit::player_pause();
-    std::thread::sleep(Duration::from_secs(1));
+    report("paused");
     musickit::player_stop();
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = std::fs::remove_file(path);
 }
 
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both

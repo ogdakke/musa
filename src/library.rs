@@ -70,15 +70,16 @@ pub fn song_matches(song: &Song, words: &[String]) -> bool {
     words.iter().all(|w| haystack.contains(w.as_str()))
 }
 
-/// Sorts indices into `songs` in place. For lists that aren't the library's own.
+/// Sorts indices into a playlist's `songs` in place.
 pub fn sort_tracks(order: &mut [u32], songs: &[Song], sort: Sort) {
     let song = |i: u32| &songs[i as usize];
     match sort.key {
         SortKey::Title => order.sort_by_cached_key(|&i| sort_text(&song(i).name)),
         SortKey::Artist => order.sort_by_cached_key(|&i| sort_text(&song(i).artist)),
         SortKey::Album => order.sort_by_cached_key(|&i| sort_text(&song(i).album)),
-        // Playlist tracks carry no date added.
-        SortKey::Added => {}
+        // Apple gives no date for a playlist track. A playlist grows at its end, so its order
+        // is the order songs were added, and the newest is the last.
+        SortKey::Added => order.sort_unstable_by_key(|&i| std::cmp::Reverse(i)),
         SortKey::Time => order.sort_by_key(|&i| song(i).duration_ms),
     }
     if sort.descending {

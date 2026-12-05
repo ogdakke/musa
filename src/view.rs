@@ -22,11 +22,34 @@ use crate::{Account, Nav, QueueHead, QueueRow, State, Target};
 const TILE_TEXT_H: f32 = space::S1H + 16.0 + 1.0 + 15.0;
 const HEAD_H: f32 = 24.0;
 
-/// rune-kit's kit, used only for scroll bars. Built once per appearance.
+/// rune-kit's kit in Musa's colours, for scroll bars, menus and the scrubber. Built once per
+/// appearance.
 fn kit(dark: bool) -> &'static Kit {
+    fn build(dark: bool) -> &'static Kit {
+        let t = Theme::get(dark);
+        let mut kit = Kit::neutral(dark);
+        let c = &mut kit.c;
+        c.page = t.bg_window;
+        c.bg_accent = t.accent;
+        c.text_accent = t.accent;
+        c.icon_accent = t.accent;
+        c.border_focus = t.focus_ring;
+        c.text_base = t.text_primary;
+        c.text_muted = t.text_secondary;
+        c.icon_base = t.text_primary;
+        c.icon_muted = t.text_secondary;
+        c.border_base = t.separator;
+        c.border_muted = t.separator;
+        c.hover = t.fill_hover;
+        c.pressed = t.fill_press;
+        c.surface_raised = t.bg_raised;
+        c.surface_raised_base = t.bg_raised;
+        c.surface_raised_hover = t.fill_hover;
+        c.surface_float = t.bg_raised;
+        Box::leak(Box::new(kit))
+    }
     thread_local! {
-        static KITS: [&'static Kit; 2] =
-            [Box::leak(Box::new(Kit::neutral(false))), Box::leak(Box::new(Kit::neutral(true)))];
+        static KITS: [&'static Kit; 2] = [build(false), build(true)];
     }
     KITS.with(|kits| kits[usize::from(dark)])
 }
@@ -105,14 +128,20 @@ pub(crate) fn page_title(s: &State) -> String {
 
 /// The one large title of a view, above its list or grid.
 fn title_block(t: &Theme, title: String) -> El {
-    text(title)
-        .key("page-title")
-        .font(type_::LARGE_TITLE)
-        .color(t.text_primary)
-        .truncate()
+    // The top of the window moves it, as a title bar would.
+    row()
+        .w_full()
         .px(space::S8)
         .pt(space::S6)
         .pb(space::S4)
+        .window_drag()
+        .child(
+            text(title)
+                .key("page-title")
+                .font(type_::LARGE_TITLE)
+                .color(t.text_primary)
+                .truncate(),
+        )
 }
 
 /// A square of artwork with its hairline, or the placeholder until the image is ready.
@@ -123,7 +152,19 @@ fn artwork(s: &State, t: &Theme, url: &str, size: Size, side: f32, radius: f32) 
         .fill(t.artwork_placeholder)
         .border(1.0, t.artwork_border);
     match s.art.get(url, size) {
-        Some(image) => frame.pixels_fit(image.pixels(), SurfaceFit::Fill),
+        Some(image) => {
+            let opacity = s.art.opacity(url, size);
+            if opacity >= 1.0 {
+                return frame.pixels_fit(image.pixels(), SurfaceFit::Fill);
+            }
+            // Just downloaded: fade in over the placeholder.
+            frame.child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(radius)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                    .opacity(opacity),
+            )
+        }
         None => frame,
     }
 }
@@ -142,6 +183,7 @@ fn search_field(s: &State, t: &Theme) -> El {
         .on_edit(|s: &mut State| &mut s.search)
         .on_input_change(|s: &mut State, tx| {
             tx.instant();
+            s.list_active = false;
             s.filter = TextEdit::new("");
             s.page += 1;
             s.refresh();
@@ -172,6 +214,7 @@ fn filter_field(s: &State, t: &Theme) -> El {
         .on_edit(|s: &mut State| &mut s.filter)
         .on_input_change(|s: &mut State, tx| {
             tx.instant();
+            s.list_active = false;
             s.refresh();
         });
     row()
@@ -402,9 +445,10 @@ fn head_cell(s: &State, t: &Theme, label: &str, key: SortKey) -> El {
 /// Width of the Date Added column.
 const ADDED_W: f32 = 84.0;
 
-/// Whether the list shows when each song was added. Playlist tracks don't say.
+/// Whether the list shows when each song was added. An album page doesn't: its songs share
+/// one date.
 fn dated(s: &State) -> bool {
-    matches!(s.tracks, crate::Tracks::Songs(_)) && !compact(s)
+    !compact(s)
 }
 
 /// "2026-12-03" as "3 Dec 2026".
@@ -469,13 +513,37 @@ fn song_head(s: &State, t: &Theme) -> El {
     )
 }
 
+/// Three bars for the song that is playing. They move while it plays and hold still when
+/// paused.
+fn bars(s: &State, color: Color) -> El {
+    const MOVING: [f32; 8] = [4.0, 9.0, 12.0, 7.0, 10.0, 5.0, 11.0, 6.0];
+    const STILL: [f32; 3] = [5.0, 9.0, 6.0];
+    let mut bars = row().key("bars").h(12.0).gap(2.0);
+    for (n, still) in STILL.into_iter().enumerate() {
+        let height = if s.player.playing() {
+            MOVING[(s.beat as usize + n * 3) % MOVING.len()]
+        } else {
+            still
+        };
+        bars = bars.child(
+            col()
+                .h(12.0)
+                .justify_end()
+                .child(el().w(3.0).h(height).radius(1.0).fill(color)),
+        );
+    }
+    bars
+}
+
 fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
     let selected = s.selected == Some(i);
     let now_playing = s
         .player
         .current()
         .is_some_and(|current| current.id == song.id);
-    let (primary, secondary) = if selected {
+    // Red while the list is in use, grey once the user is somewhere else.
+    let lit = selected && s.list_active;
+    let (primary, secondary) = if lit {
         (t.on_accent, t.on_accent)
     } else if now_playing {
         (t.accent, t.text_secondary)
@@ -497,6 +565,7 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
             // No animation: selection answers in the frame of the press.
             tx.instant();
             s.selected = Some(i);
+            s.list_active = true;
         })
         .on_double_press_tx(move |s: &mut State, tx| {
             tx.instant();
@@ -505,10 +574,13 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
         .on_secondary_press(move |s: &mut State, at, tx| {
             tx.instant();
             s.selected = Some(i);
+            s.list_active = true;
             s.menu = Some((Target::Track(i), at));
         });
-    line = if selected {
+    line = if lit {
         line.fill(t.accent_fill)
+    } else if selected {
+        line.fill(t.fill_selected)
     } else {
         line.fill(Color::TRANSPARENT).hover(t.fill_hover)
     };
@@ -529,9 +601,13 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
         .color(primary)
         .truncate();
     if compact(s) {
-        let number = text(song.track_no.to_string())
-            .font(type_::NUMBER)
-            .color(secondary);
+        let number = if now_playing {
+            bars(s, primary)
+        } else {
+            text(song.track_no.to_string())
+                .font(type_::NUMBER)
+                .color(secondary)
+        };
         line = line
             .child(row().w(20.0).center().child(number))
             .child(title.grow(2.0).min_w(0.0));
@@ -542,24 +618,33 @@ fn song_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
                 .color(secondary)
                 .truncate(),
         );
-        line = line
-            .child(artwork(
-                s,
-                t,
-                &song.artwork,
-                Size::Thumb,
-                size::ROW_ART,
-                radius::XS,
-            ))
-            .child(titles)
-            .child(
-                text(song.album.clone())
-                    .font(type_::BODY)
-                    .color(secondary)
-                    .truncate()
-                    .grow(1.4)
-                    .min_w(0.0),
+        let mut cover = el().size(size::ROW_ART, size::ROW_ART).child(artwork(
+            s,
+            t,
+            &song.artwork,
+            Size::Thumb,
+            size::ROW_ART,
+            radius::XS,
+        ));
+        if now_playing {
+            // The bars sit over the cover, dimmed so they read.
+            cover = cover.child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(radius::XS)
+                    .fill(t.bg_window.alpha(0.6))
+                    .center()
+                    .child(bars(s, t.accent)),
             );
+        }
+        line = line.child(cover).child(titles).child(
+            text(song.album.clone())
+                .font(type_::BODY)
+                .color(secondary)
+                .truncate()
+                .grow(1.4)
+                .min_w(0.0),
+        );
         if dated(s) {
             line = line.child(
                 text(day(s.track_added(i)))
@@ -631,6 +716,7 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
     Some(
         row()
             .key("page-header")
+            .window_drag()
             .w_full()
             .px(space::S8)
             .pt(space::S6)
@@ -733,7 +819,12 @@ fn pinned(key: String, top: El, body: El, k: &Kit) -> El {
         })
         .child(body)
         .scroll_bar(k);
-    col().w_full().grow(1.0).min_h(0.0).child(top).child(scroll)
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(top.window_drag())
+        .child(scroll)
 }
 
 // ---------------------------------------------------------------- grids
@@ -759,7 +850,51 @@ fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
                 s.menu = Some((Target::Album(id.clone()), at));
             }
         })
-        .child(artwork(s, t, &album.artwork, Size::Tile, side, radius::SM))
+        .hover_group_pointer()
+        .child(
+            el().size(side, side)
+                .child(artwork(s, t, &album.artwork, Size::Tile, side, radius::SM))
+                .child(
+                    tile_button(
+                        t,
+                        format!("tile-play-{}", album.id),
+                        "Play",
+                        &icons::PLAY,
+                        true,
+                    )
+                    .pin(Some(space::S2), None, None, Some(space::S2))
+                    .on_press_tx({
+                        let id = album.id.clone();
+                        move |s: &mut State, tx| {
+                            tx.instant();
+                            s.play(&Target::Album(id.clone()));
+                        }
+                    }),
+                )
+                .child(
+                    tile_button(
+                        t,
+                        format!("tile-more-{}", album.id),
+                        "More",
+                        &icons::MORE,
+                        false,
+                    )
+                    .pin(None, None, Some(space::S2), Some(space::S2))
+                    .on_press_tx({
+                        let id = album.id.clone();
+                        move |s: &mut State, tx| {
+                            tx.instant();
+                            if let Some(at) = tx.press_point() {
+                                let at = rune::PointerPress {
+                                    x: at.window_x,
+                                    y: at.window_y,
+                                };
+                                s.menu = Some((Target::Album(id.clone()), at));
+                            }
+                        }
+                    }),
+                ),
+        )
         .child(
             text(album.name.clone())
                 .font(type_::BODY)
@@ -776,6 +911,31 @@ fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
                 .w(side)
                 .mt(1.0),
         )
+}
+
+/// A round button over a tile's cover, shown while the pointer is on the tile. The play
+/// button is in the accent and shrinks a little when pressed.
+fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon, primary: bool) -> El {
+    let (fill, ink) = if primary {
+        (t.accent, t.on_accent)
+    } else {
+        (t.bg_raised, t.text_primary)
+    };
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .fill(fill)
+        .group_opacity(0.0, 1.0)
+        .child(icon(glyph, size::ICON).color(ink));
+    if primary {
+        button.press_scale(0.92)
+    } else {
+        button
+    }
 }
 
 /// How many columns fit `width`, and how wide each tile is so they fill it exactly. Tiles are at
@@ -1052,6 +1212,7 @@ fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, color: C
         .radius(radius::SM)
         .center()
         .hover(t.fill_hover)
+        .press(t.fill_press)
         .press_on_down()
         .child(icon(glyph, size::ICON).color(color))
 }
@@ -1438,7 +1599,7 @@ fn menu(s: &State, look: Look, body: El, layer: &mut Vec<El>) -> El {
     let mut menu = context_menu("song-menu", body, s.menu.as_ref().map(|(_, at)| *at))
         .item(item("Play", State::play))
         .item(item("Play Next", State::play_next))
-        .item(item("Play Last", State::play_last));
+        .item(item("Add to Queue", State::play_last));
     if let Some(Target::Track(i)) = &target
         && let Some(song) = s.track(*i)
     {

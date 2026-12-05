@@ -11,6 +11,9 @@ use crate::model::Song;
 use crate::musickit::{self, PlayItem, PlayerEvent, PlayerStatus};
 use crate::queue::{Entry, Queue, Repeat, Section};
 
+/// How long a fresh start may take before Musa believes a report that says it isn't playing.
+const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Previous restarts the song when it is further in than this, like every player.
 const RESTART_AFTER: f64 = 3.0;
 
@@ -55,6 +58,9 @@ pub struct Player {
     loaded: bool,
     /// The tag of the song MusicKit has lined up after the current one.
     lined_up: Option<u64>,
+    /// Set by a fresh start until MusicKit reports the new song playing. On the way there it
+    /// still names the old song, then stops, then pauses; none of that is news.
+    settling: Option<Instant>,
     /// Where the queue is saved, if anywhere.
     path: Option<PathBuf>,
 }
@@ -91,6 +97,7 @@ impl Player {
             generation: 0,
             loaded: false,
             lined_up: None,
+            settling: None,
             path: None,
         }
     }
@@ -152,6 +159,7 @@ impl Player {
         self.status = PlayerStatus::Playing;
         self.generation += 1;
         self.loaded = true;
+        self.settling = Some(Instant::now());
         let next = self.queue.peek();
         self.lined_up = next.map(|entry| entry.tag);
         if self.audio {
@@ -288,6 +296,19 @@ impl Player {
             self.status,
             self.queue.current.as_ref().map(|entry| entry.tag),
         );
+        if let Some(since) = self.settling {
+            let started = event.status == PlayerStatus::Playing
+                && self
+                    .queue
+                    .current
+                    .as_ref()
+                    .is_some_and(|entry| is(entry, &event.song));
+            // If it never starts, take MusicKit's word after a while and show it stopped.
+            if !started && since.elapsed() < SETTLE_LIMIT {
+                return false;
+            }
+            self.settling = None;
+        }
         let was_at = self.position();
         let near_end = self.duration() - was_at < RESTART_AFTER;
         let on_current = self
@@ -391,6 +412,14 @@ mod tests {
         }
     }
 
+    fn names(entries: &[Entry]) -> String {
+        entries
+            .iter()
+            .map(|entry| entry.song.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn now(player: &Player) -> &str {
         player.current().map_or("", |song| song.name.as_str())
     }
@@ -412,6 +441,37 @@ mod tests {
     }
 
     #[test]
+    fn a_skip_ignores_what_the_player_says_on_its_way_to_the_new_song() {
+        let mut player = Player::silent();
+        player.play_list(songs("a b c"), 0, "List");
+        player.on_event(&event(&player, "c.a", 2.0, PlayerStatus::Playing));
+        player.next();
+        // What MusicKit reported after a skip, in order: the old song, stopped, nothing, the
+        // new song stopped, paused, then playing.
+        for (song, status) in [
+            ("c.a", PlayerStatus::Playing),
+            ("c.a", PlayerStatus::Stopped),
+            ("", PlayerStatus::Stopped),
+            ("c.b", PlayerStatus::Stopped),
+            ("c.b", PlayerStatus::Paused),
+        ] {
+            assert!(!player.on_event(&event(&player, song, 0.0, status)));
+            assert_eq!((now(&player), player.status), ("b", PlayerStatus::Playing));
+        }
+        player.on_event(&event(&player, "c.b", 0.1, PlayerStatus::Playing));
+        assert_eq!(
+            (now(&player), names(&player.queue.history)),
+            ("b", "a".to_owned())
+        );
+        player.on_event(&event(&player, "c.b", 5.0, PlayerStatus::Paused));
+        assert_eq!(
+            player.status,
+            PlayerStatus::Paused,
+            "after that a pause is believed"
+        );
+    }
+
+    #[test]
     fn reports_from_an_earlier_start_are_dropped() {
         let mut player = Player::silent();
         player.play_list(songs("a b"), 0, "List");
@@ -426,6 +486,7 @@ mod tests {
         let mut player = Player::silent();
         player.play_list(songs("a b"), 0, "List");
         player.next();
+        player.on_event(&event(&player, "c.b", 0.1, PlayerStatus::Playing));
         player.on_event(&event(&player, "c.b", 40.0, PlayerStatus::Paused));
         player.previous();
         assert_eq!((now(&player), player.position() as u32), ("b", 0));

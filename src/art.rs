@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use rune::{Image, ImageCache};
 
@@ -51,6 +52,8 @@ fn key(url: &str, size: Size) -> Key {
 struct Entry {
     image: Image,
     used: Cell<u64>,
+    /// When a cover that had to be downloaded arrived. It fades in from then.
+    arrived: Option<Instant>,
 }
 
 struct Job {
@@ -62,7 +65,11 @@ struct Job {
 }
 
 /// Called on a worker thread once the file for `key` is on disk, or failed to get there.
-pub type Landed = Arc<dyn Fn(Key, Option<PathBuf>) + Send + Sync>;
+/// The flag says whether the file had to be downloaded.
+pub type Landed = Arc<dyn Fn(Key, Option<PathBuf>, bool) + Send + Sync>;
+
+/// `duration-base`: how long a late cover takes to fade in.
+pub const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// How long a pause between requests starts a new batch.
 const BATCH_GAP: std::time::Duration = std::time::Duration::from_millis(30);
@@ -116,6 +123,8 @@ pub struct Art {
     tick: Cell<u64>,
     queue: Arc<Queue>,
     landed: Option<Landed>,
+    /// When the last fade ends. Frames keep coming until then.
+    fading_until: Option<Instant>,
 }
 
 impl Art {
@@ -132,6 +141,7 @@ impl Art {
                 ready: Condvar::new(),
             }),
             landed: None,
+            fading_until: None,
         }
     }
 
@@ -167,6 +177,24 @@ impl Art {
         Some(&entry.image)
     }
 
+    /// How opaque to draw the image for `url`: 1 for a cover from the cache, rising from 0 over
+    /// [`FADE`] for one that was just downloaded. Eases out.
+    pub fn opacity(&self, url: &str, size: Size) -> f32 {
+        let arrived = self
+            .images
+            .get(&key(url, size))
+            .and_then(|entry| entry.arrived);
+        let Some(arrived) = arrived else { return 1.0 };
+        let left = 1.0 - (arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+        1.0 - left * left
+    }
+
+    /// Whether a cover is fading in right now.
+    pub fn fading(&self) -> bool {
+        self.fading_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
     /// Starts loading `url` unless it is loaded, loading or failed.
     pub fn want(&self, url: &str, size: Size) {
         if url.is_empty() || self.cache.is_none() {
@@ -191,7 +219,7 @@ impl Art {
     }
 
     /// A worker finished `key`. On the UI thread: hands the file to the decoder.
-    pub fn land(&mut self, key: Key, path: Option<PathBuf>) {
+    pub fn land(&mut self, key: Key, path: Option<PathBuf>, downloaded: bool) {
         let (Some(path), Some(cache)) = (path, &self.cache) else {
             return;
         };
@@ -204,8 +232,12 @@ impl Art {
             Entry {
                 image,
                 used: Cell::new(self.tick.get()),
+                arrived: downloaded.then(Instant::now),
             },
         );
+        if downloaded {
+            self.fading_until = Some(Instant::now() + FADE);
+        }
         self.evict();
     }
 
@@ -249,8 +281,9 @@ fn worker(queue: &Queue, landed: &Landed) {
                 jobs = queue.ready.wait(jobs).unwrap();
             }
         };
-        let on_disk = job.path.exists() || download(&agent, &job).is_some();
-        landed(job.key, on_disk.then_some(job.path));
+        let cached = job.path.exists();
+        let on_disk = cached || download(&agent, &job).is_some();
+        landed(job.key, on_disk.then_some(job.path), !cached);
     }
 }
 
@@ -319,6 +352,7 @@ mod tests {
             art.land(
                 key(&format!("u{i}"), Size::Tile),
                 Some(PathBuf::from("/nonexistent")),
+                false,
             );
         }
         assert!(art.bytes <= MEMORY_BUDGET);

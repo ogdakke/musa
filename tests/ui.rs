@@ -194,7 +194,11 @@ fn a_column_heading_sorts_and_the_sort_is_remembered() {
     assert_eq!(first(&rt), "Song 99", "the list comes back sorted");
     rt.click("playlist-p.1");
     rt.frame(1.0 / 60.0);
-    assert_eq!(first(&rt), "Song 7", "a playlist keeps its own order");
+    assert_eq!(
+        first(&rt),
+        "Song 300",
+        "a playlist has its own sort: newest first"
+    );
 }
 
 #[test]
@@ -245,15 +249,20 @@ fn double_clicking_a_song_plays_it_and_queues_the_rest_of_the_list() {
     let mut rt = runtime(library());
     rt.click("playlist-p.1");
     rt.frame(1.0 / 60.0);
-    double_click(&mut rt, "track-1");
-    assert_eq!(playing(&rt), "Song 7");
+    // Newest first: Song 300, then Song 7 twice.
+    double_click(&mut rt, "track-0");
+    assert_eq!(playing(&rt), "Song 300");
     assert!(rt.state.player.playing());
-    assert_eq!(rt.state.player.queue.later.len(), 1, "Song 300 follows");
+    assert_eq!(
+        rt.state.player.queue.later.len(),
+        2,
+        "both copies of Song 7 follow"
+    );
     assert_eq!(rt.state.player.queue.source, "Mix");
     assert!(rt.find("now-playing").is_some());
     rt.click("next");
     rt.frame(1.0 / 60.0);
-    assert_eq!(playing(&rt), "Song 300");
+    assert_eq!(playing(&rt), "Song 7");
     rt.click("play");
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.player.playing(), "the play button pauses");
@@ -346,5 +355,30 @@ fn a_new_sort_order_starts_at_the_top() {
     assert!(
         rt.find("album-l.0").is_some(),
         "the first album of the new order is on screen"
+    );
+}
+
+#[test]
+fn a_playlist_opens_with_its_newest_song_first() {
+    let mut rt = runtime(library());
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    let names = |rt: &Runtime<State>| -> Vec<String> {
+        (0..rt.state.track_count())
+            .filter_map(|i| rt.state.track(i))
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        names(&rt),
+        ["Song 300", "Song 7", "Song 7"],
+        "the last song added leads"
+    );
+    rt.click("sort-Date Added");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        names(&rt),
+        ["Song 7", "Song 7", "Song 300"],
+        "flipped: the playlist's own order"
     );
 }

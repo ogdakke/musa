@@ -113,6 +113,13 @@ pub struct State {
     pub menu: Option<(Target, PointerPress)>,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
+    /// Counts up while a song plays. The now-playing bars take their heights from it.
+    pub beat: u64,
+    /// Whether the track list was the last thing used. Its selection is red while it is and
+    /// grey once the user is somewhere else.
+    pub list_active: bool,
+    /// Drag state of the Up Next list.
+    pub sortable: rune_kit::SortableState,
     pub art: Art,
     pub syncing: bool,
     pub sync_error: Option<String>,
@@ -148,6 +155,9 @@ impl State {
             queue_open: false,
             menu: None,
             scrub: None,
+            beat: 0,
+            list_active: false,
+            sortable: rune_kit::SortableState::default(),
             art: Art::new(art_dir),
             syncing: false,
             sync_error: None,
@@ -169,6 +179,7 @@ impl State {
         self.search = TextEdit::new("");
         self.filter = TextEdit::new("");
         self.page += 1;
+        self.list_active = false;
         self.refresh();
     }
 
@@ -193,7 +204,8 @@ impl State {
             .sorts
             .get(&list)
             .copied()
-            .or((list == "songs").then_some(newest_first))
+            // Songs and playlists open newest first. An album keeps its track order.
+            .or((list == "songs" || list.starts_with("playlist:")).then_some(newest_first))
     }
 
     /// A click on a column heading: sorts by it, flips it, then goes back to the list's order.
@@ -277,6 +289,7 @@ impl State {
     pub fn track_added(&self, i: usize) -> &str {
         match &self.tracks {
             Tracks::Songs(indices) => indices.get(i).map_or("", |&song| self.lib.song_added(song)),
+            // Apple gives no date for a playlist track.
             Tracks::Playlist { .. } => "",
         }
     }
@@ -424,6 +437,7 @@ impl State {
             None => count - 1,
         };
         self.selected = Some(row);
+        self.list_active = true;
         tx.instant();
         tx.scroll_into_view(format!("track-{row}"));
     }
@@ -462,10 +476,10 @@ impl State {
 
 fn setup(s: &mut State, waker: Waker) {
     let handle = s.handle.clone();
-    let landed: art::Landed = Arc::new(move |key, path| {
+    let landed: art::Landed = Arc::new(move |key, path, downloaded| {
         handle.update(move |s, _| {
             s.art.touch();
-            s.art.land(key, path);
+            s.art.land(key, path, downloaded);
         });
     });
     s.art.start(ImageCache::new(waker), landed);
@@ -506,6 +520,26 @@ const SCENES: &[Scene] = &[
         s.refresh();
     }),
 ];
+
+/// How often the now-playing bars change, a second.
+const BEATS: f64 = 6.0;
+
+/// Runs each frame the app is awake. Keeps frames coming while a cover fades in, and moves the
+/// now-playing bars while a song plays. Asleep otherwise.
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if s.art.fading() {
+        tx.wake_after(std::time::Duration::ZERO);
+        changed = true;
+    }
+    if s.player.playing() {
+        tx.wake_after(std::time::Duration::from_secs_f64(1.0 / BEATS));
+        let beat = (now * BEATS) as u64;
+        changed |= beat != s.beat;
+        s.beat = beat;
+    }
+    changed
+}
 
 /// Keys nothing else took: a text field keeps its own.
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -561,6 +595,7 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
         families: (".AppleSystemUIFont, .SF NS, Helvetica Neue", "ui-monospace"),
         setup: Some(setup),
         on_key: Some(on_key),
+        poll: Some(poll),
         scenes: SCENES,
         min_size: Some((720.0, 480.0)),
         ..AppSpec::new("Musa", (1180.0, 760.0), || unreachable!(), view::view)
