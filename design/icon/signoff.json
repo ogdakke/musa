@@ -1,0 +1,42 @@
+{
+  "presetId": "crimson-bars",
+  "provisional": true,
+  "id": "crimson-bars",
+  "name": "Crimson Bars",
+  "mode": "glyph",
+  "glyph": "bars",
+  "size": 0.98,
+  "y": 0,
+  "tile": {
+    "light": [
+      "#f2405c",
+      "#b30a28"
+    ],
+    "dark": [
+      "#4a0812",
+      "#160205"
+    ]
+  },
+  "ink": {
+    "light": "#ffffff",
+    "dark": "#ffffff"
+  },
+  "metal": {
+    "frame": 4,
+    "repetition": 2.4,
+    "softness": 0.1,
+    "distortion": 0.07,
+    "contour": 0.4,
+    "angle": 80,
+    "shiftRed": 0.3,
+    "shiftBlue": 0.3,
+    "tint": "#ffffff",
+    "tintAmount": 0
+  },
+  "glass": {
+    "glyph": true,
+    "specular": true,
+    "shadow": "neutral",
+    "translucency": 0
+  }
+}
