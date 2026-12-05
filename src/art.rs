@@ -22,6 +22,8 @@ pub enum Size {
     Thumb,
     /// Up to 200 pt, in grids and page headers.
     Tile,
+    /// The picture across the top of an artist page.
+    Hero,
 }
 
 impl Size {
@@ -30,6 +32,7 @@ impl Size {
         match self {
             Self::Thumb => 80,
             Self::Tile => 400,
+            Self::Hero => 1400,
         }
     }
 }

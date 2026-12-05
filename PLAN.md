@@ -75,14 +75,29 @@ Where the app differs because the user asked:
 - Search also lists songs from the Apple Music catalogue under the library's results.
 - A selected row is red while the list is the last thing used and grey after, which stands
   in for keyboard focus.
+- The player is a glass capsule floating over the bottom of the content. The design system
+  has a fixed TransportBar. The controls inside follow its spec.
+- A top bar over the content drags the window and holds Back, Forward, the sort button and
+  the filter. It is clear at rest and frosts over once the page scrolls. Column headings
+  scroll with the page.
+- No divide between the library and Apple Music. An album page lists the whole album, an
+  artist page is the catalogue's (picture, top songs, latest release, albums, singles), and
+  Go to Album and Go to Artist work for any song. The library's own copy of a song is used
+  wherever there is one. Whole albums and artist pages are cached on disk (`albums.json`,
+  `artists.json`) and a sync fetches them ahead for everything in the library.
+- Home shows Apple Music's recommendations. Shelves scroll sideways.
+- Back and Forward: the arrows, a two-finger sideways swipe, Cmd-[ and Cmd-].
+- The menu of the playing song has "Show in", which opens the list it plays from.
 
 Where Apple's API changes what the app can do:
 
 - Pins. Apple's API doesn't expose Music's pins (`/v1/me/library/pins` answers "Unknown
   library resource type"). Musa keeps its own: Pin in the menu of an album or a playlist puts
   it at the top of the sidebar.
-- Artist pictures. The library API gives artists a name and no picture, so an artist's tile
-  shows the cover of one of their albums.
+- Artist pictures. The library API gives artists a name and no picture. A tile shows the
+  catalogue's picture once the artist's page is cached, and a cover of theirs until then.
+- A catalogue album opened from a search result waits for one request: there is nothing
+  local to draw first.
 - The first sync has no cache to draw, and the design system rules out loading text. The app
   draws the empty library until the sync lands, about 16 seconds for 2,750 songs.
 

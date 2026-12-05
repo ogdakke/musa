@@ -60,6 +60,7 @@ fn runtime(lib: Library) -> Runtime<State> {
             player: musa::player::Player::silent(),
             home: musa::home::Home::default(),
             albums: musa::albums::Albums::default(),
+            artists: musa::artists::Artists::default(),
         },
         dir,
     )
@@ -715,4 +716,94 @@ fn the_last_row_scrolls_clear_of_the_player() {
         row_y + 44.0 <= player_y,
         "row at {row_y}, player at {player_y}"
     );
+}
+
+#[test]
+fn an_artist_page_plays_top_songs_and_opens_releases() {
+    use musa::artists::{Page, Release};
+    use musa::home::{Item, Kind};
+    let mut rt = runtime(library());
+    let name = rt.state.lib.albums[0].artist.clone();
+    let song = |n: u32| musa::model::Song {
+        id: format!("50{n}"),
+        catalog_id: format!("50{n}"),
+        name: format!("Hit {n}"),
+        artist: name.clone(),
+        ..Default::default()
+    };
+    let release = |id: &str, title: &str| Release {
+        item: Item {
+            kind: Kind::Album,
+            id: id.into(),
+            name: title.into(),
+            by: name.clone(),
+            artwork: String::new(),
+        },
+        release_date: "2026-08-05".into(),
+        tracks: 10,
+    };
+    let page = Page {
+        id: "900".into(),
+        name: name.clone(),
+        top: vec![song(1), song(2), song(3)],
+        latest: Some(release("800", "Newest")),
+        albums: vec![release("801", "Not Mine")],
+        ..Default::default()
+    };
+    let artist = name.clone();
+    rt.update(move |s, _| {
+        s.artists.insert(&artist, page);
+        s.go(Nav::Artist(artist));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("artist-hero").is_some());
+    rt.click("artist-play");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(playing(&rt), "Hit 1");
+    rt.click("latest-release");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Remote("800".into()));
+    assert!(
+        rt.find("page-header").is_some(),
+        "the album has its header before its tracks"
+    );
+    rt.update(|s, _| s.go_back());
+    assert_eq!(rt.state.nav, Nav::Artist(name));
+}
+
+#[test]
+fn a_shelf_scrolls_sideways_and_a_page_swipe_goes_back() {
+    use musa::home::{Item, Kind, Shelf};
+    let mut rt = runtime(library());
+    let items: Vec<Item> = (0..12)
+        .map(|n| Item {
+            kind: Kind::Album,
+            id: format!("h{n}"),
+            name: format!("Album {n}"),
+            ..Default::default()
+        })
+        .collect();
+    rt.update(move |s, _| {
+        s.home.shelves = vec![Shelf {
+            title: "For You".into(),
+            items,
+        }];
+        s.go(Nav::Songs);
+        s.go(Nav::Home);
+    });
+    rt.frame(1.0 / 60.0);
+    let (x, y) = rt
+        .find("tile-more-0-h0")
+        .map(|(x, y)| (x - 60.0, y - 60.0))
+        .unwrap();
+    let before = rt.find("tile-more-0-h0").unwrap().0;
+    rt.wheel_xy(x, y, -300.0, 0.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find("tile-more-0-h0").is_none_or(|(x, _)| x < before),
+        "the shelf moved"
+    );
+    assert_eq!(rt.state.nav, Nav::Home, "and the page stayed");
 }

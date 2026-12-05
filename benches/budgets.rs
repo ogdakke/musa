@@ -141,6 +141,7 @@ fn main() {
             player: musa::player::Player::silent(),
             home: musa::home::Home::default(),
             albums: musa::albums::Albums::default(),
+            artists: musa::artists::Artists::default(),
         },
         dir,
     )

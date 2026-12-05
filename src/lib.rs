@@ -3,6 +3,7 @@
 pub mod albums;
 pub mod api;
 pub mod art;
+pub mod artists;
 pub mod home;
 pub mod library;
 pub mod menus;
@@ -79,6 +80,8 @@ pub enum Target {
     Track(usize),
     /// A search result from the Apple Music catalogue.
     Catalog(usize),
+    /// One of the top songs on the artist page on screen.
+    Top(usize),
     /// A playlist, by id.
     Playlist(String),
     /// An album or a playlist from Home, by catalogue id.
@@ -111,6 +114,11 @@ pub struct State {
     pub home: home::Home,
     /// Whole albums from the catalogue, by library or catalogue id.
     pub albums: albums::Albums,
+    /// The More button whose menu is open, so it stays on screen under the menu.
+    pub menu_key: Option<String>,
+    /// Artist pages from the catalogue, by name.
+    pub artists: artists::Artists,
+    artist_asked: std::collections::HashSet<String>,
     /// The tracks of the album page on screen, when the whole album is known.
     pub album_tracks: Vec<Song>,
     /// Albums asked of Apple Music this run, so none is asked twice.
@@ -121,6 +129,8 @@ pub struct State {
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
+    /// Set by a shelf under the pointer: this scroll is the shelf's, not a page swipe.
+    pub swipe_block: bool,
     pub nav: Nav,
     pub search: TextEdit,
     /// Narrows the list on screen. Cleared on leaving the view.
@@ -175,6 +185,7 @@ impl State {
             player,
             home,
             albums,
+            artists,
         } = boot;
         let account = match auth {
             AuthStatus::Authorized => Account::Connected,
@@ -185,11 +196,15 @@ impl State {
             lib,
             home,
             albums,
+            artists,
+            menu_key: None,
+            artist_asked: Default::default(),
             album_tracks: Vec::new(),
             album_asked: Default::default(),
             back: Vec::new(),
             forward: Vec::new(),
             swipe: (0.0, 0.0, false),
+            swipe_block: false,
             nav: Nav::RecentlyAdded,
             search: TextEdit::new(""),
             filter: TextEdit::new(""),
@@ -261,7 +276,7 @@ impl State {
         if e.phase == rune::GesturePhase::Began {
             self.swipe = (0.0, 0.0, false);
         }
-        if e.momentum || !e.precise {
+        if std::mem::take(&mut self.swipe_block) || e.momentum || !e.precise {
             return false;
         }
         self.swipe.0 += e.dx;
@@ -283,9 +298,7 @@ impl State {
 
     /// An album or a playlist of the catalogue, from Home or fetched for its page.
     pub fn remote_item(&self, id: &str) -> Option<&home::Item> {
-        self.home
-            .item(id)
-            .or_else(|| self.albums.get(id).map(|full| &full.item))
+        self.home.item(id).or_else(|| self.albums.item(id))
     }
 
     pub fn remote_tracks(&self, id: &str) -> &[Song] {
@@ -301,11 +314,24 @@ impl State {
     /// Asks Apple Music for the whole album on screen, unless it is here already. The page
     /// shows the library's songs until the rest arrives.
     fn want_album(&mut self) {
-        let Nav::Album(id) = &self.nav else { return };
-        if !self.online || self.albums.knows(id) || !self.album_asked.insert(id.clone()) {
+        let id = match &self.nav {
+            Nav::Album(id) => id.clone(),
+            // A catalogue album opened from an artist page: its header is known, its tracks
+            // are not.
+            Nav::Remote(id)
+                if self.remote_tracks(id).is_empty()
+                    && self
+                        .remote_item(id)
+                        .is_some_and(|item| item.kind == home::Kind::Album) =>
+            {
+                id.clone()
+            }
+            _ => return,
+        };
+        if !self.online || self.albums.knows(&id) || !self.album_asked.insert(id.clone()) {
             return;
         }
-        let (id, handle) = (id.clone(), self.handle.clone());
+        let handle = self.handle.clone();
         let _ = rune::task::spawn("album", move || {
             let Ok(full) = catalog_client().full_album(&id) else {
                 return;
@@ -316,7 +342,7 @@ impl State {
             );
             handle.update(move |s, _| {
                 s.albums.insert(&id, full);
-                if s.nav == Nav::Album(id) {
+                if s.nav == Nav::Album(id.clone()) || s.nav == Nav::Remote(id) {
                     let selected = s
                         .selected
                         .and_then(|row| s.track(row))
@@ -326,6 +352,91 @@ impl State {
                     s.selected = selected.and_then(|id| {
                         (0..s.track_count()).find(|&i| s.track(i).is_some_and(|song| song.id == id))
                     });
+                }
+            });
+        });
+    }
+
+    /// The artist page on screen, once Apple Music's is here.
+    pub fn artist_page(&self) -> Option<&artists::Page> {
+        match (self.query(), &self.nav) {
+            (None, Nav::Artist(name)) => self.artists.get(name),
+            _ => None,
+        }
+    }
+
+    /// Asks Apple Music for the artist on screen, unless the page is here already. Until it
+    /// arrives the page shows the library's albums by the artist.
+    fn want_artist(&mut self) {
+        let Nav::Artist(name) = &self.nav else { return };
+        let name = name.clone();
+        if let Some(page) = self.artists.get(&name) {
+            // What the page links to gets a header of its own right away.
+            let items: Vec<home::Item> = page.releases().map(|r| r.item.clone()).collect();
+            for item in &items {
+                self.albums.stub(item);
+            }
+            return;
+        }
+        if !self.online || self.artists.knows(&name) || !self.artist_asked.insert(name.clone()) {
+            return;
+        }
+        let library_id = self
+            .lib
+            .artists
+            .iter()
+            .find(|artist| artist.name == name)
+            .map(|artist| artist.id.clone());
+        let handle = self.handle.clone();
+        let _ = rune::task::spawn("artist", move || {
+            let Ok(page) = catalog_client().artist_page(&name, library_id.as_deref()) else {
+                return;
+            };
+            artists::store(
+                &artists::Artists::default_path(),
+                &[(name.clone(), page.clone())],
+            );
+            handle.update(move |s, _| {
+                s.artists.insert(&name, page);
+                if s.nav == Nav::Artist(name) {
+                    s.want_artist();
+                    s.rev += 1;
+                }
+            });
+        });
+    }
+
+    /// Where a release on an artist page opens: the library's album when the library has it,
+    /// so its songs are the library's own, and the catalogue's otherwise. Both list it whole.
+    pub fn release_nav(&self, item: &home::Item) -> Nav {
+        let mine = self.lib.albums.iter().find(|album| {
+            album.name.eq_ignore_ascii_case(&item.name)
+                && album.artist.eq_ignore_ascii_case(&item.by)
+        });
+        match mine {
+            Some(album) => Nav::Album(album.id.clone()),
+            None => Nav::Remote(item.id.clone()),
+        }
+    }
+
+    /// Fetches a catalogue album whose tracks aren't here yet, then plays it.
+    fn fetch_and_play(&mut self, id: String) {
+        if !self.online {
+            return;
+        }
+        let handle = self.handle.clone();
+        let _ = rune::task::spawn("album", move || {
+            let Ok(full) = catalog_client().full_album(&id) else {
+                return;
+            };
+            albums::store(
+                &albums::Albums::default_path(),
+                &[(id.clone(), full.clone())],
+            );
+            handle.update(move |s, _| {
+                s.albums.insert(&id, full);
+                if !s.remote_tracks(&id).is_empty() {
+                    s.play(&Target::Remote(id));
                 }
             });
         });
@@ -392,6 +503,7 @@ impl State {
         self.side_active = false;
         self.refresh();
         self.want_album();
+        self.want_artist();
     }
 
     /// The name the track list on screen keeps its sort under.
@@ -600,6 +712,12 @@ impl State {
         match target {
             Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
             Target::Catalog(i) => self.catalog.get(*i).cloned().into_iter().collect(),
+            Target::Top(i) => self
+                .artist_page()
+                .and_then(|page| page.top.get(*i))
+                .cloned()
+                .into_iter()
+                .collect(),
             Target::Remote(id) => self.remote_tracks(id).to_vec(),
             Target::Playing => self.player.current().cloned().into_iter().collect(),
             Target::Playlist(id) => self
@@ -701,6 +819,7 @@ impl State {
         match target {
             Target::Track(_) | Target::Playing => {}
             Target::Catalog(_) => self.set_playing_from(None),
+            Target::Top(_) => self.set_playing_from(Some(self.nav.clone())),
             Target::Album(id) => self.set_playing_from(Some(Nav::Album(id.clone()))),
             Target::Playlist(id) => self.set_playing_from(Some(Nav::Playlist(id.clone()))),
             Target::Remote(id) => self.set_playing_from(Some(Nav::Remote(id.clone()))),
@@ -711,10 +830,18 @@ impl State {
             Target::Catalog(i) => self
                 .player
                 .play_list(self.catalog.clone(), *i, "Apple Music"),
+            Target::Top(i) => {
+                if let Some(page) = self.artist_page() {
+                    let (songs, name) = (page.top.clone(), page.name.clone());
+                    self.player.play_list(songs, *i, name);
+                }
+            }
+            Target::Remote(id) if self.remote_tracks(id).is_empty() => {
+                self.fetch_and_play(id.clone())
+            }
             Target::Remote(id) => {
                 let name = self
-                    .home
-                    .item(id)
+                    .remote_item(id)
                     .map(|item| item.name.clone())
                     .unwrap_or_default();
                 self.player.play_list(self.songs_of(target), 0, name);
@@ -751,7 +878,11 @@ impl State {
         match target {
             Target::Album(id) => Some(Pin::Album(id.clone())),
             Target::Playlist(id) => Some(Pin::Playlist(id.clone())),
-            Target::Track(_) | Target::Catalog(_) | Target::Remote(_) | Target::Playing => None,
+            Target::Track(_)
+            | Target::Catalog(_)
+            | Target::Top(_)
+            | Target::Remote(_)
+            | Target::Playing => None,
         }
     }
 
@@ -957,6 +1088,18 @@ const SCENES: &[Scene] = &[
     ("songs", |s| s.go(Nav::Songs)),
     ("albums", |s| s.go(Nav::Albums)),
     ("artists", |s| s.go(Nav::Artists)),
+    ("artist", |s| {
+        // The first library artist whose page is cached.
+        let name = s
+            .lib
+            .artists
+            .iter()
+            .map(|a| a.name.clone())
+            .find(|name| s.artists.get(name).is_some());
+        if let Some(name) = name {
+            s.go(Nav::Artist(name));
+        }
+    }),
     ("playlist", |s| {
         if let Some(id) = s.lib.playlists.first().map(|p| p.id.clone()) {
             s.go(Nav::Playlist(id));
@@ -1063,6 +1206,7 @@ pub struct Boot {
     pub player: Player,
     pub home: home::Home,
     pub albums: albums::Albums,
+    pub artists: artists::Artists,
 }
 
 /// The app, drawing `boot()`'s library. `boot` runs once, before the first frame.
@@ -1132,7 +1276,60 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
         });
     }
     fill_albums(handle, &client);
+    fill_artists(handle, &client);
     Ok(())
+}
+
+/// Fetches the page of every library artist that isn't cached yet, a few at a time. Stops at
+/// the first failure and carries on at the next sync.
+fn fill_artists(handle: &AppHandle<State>, client: &api::Client) {
+    let path = artists::Artists::default_path();
+    let have = artists::Artists::load(&path);
+    let Ok(store) = store::Store::open(&sync::cache_path()) else {
+        return;
+    };
+    let Ok(lib) = sync::load_library(&store) else {
+        return;
+    };
+    let missing: Vec<&model::Artist> = lib
+        .artists
+        .iter()
+        .filter(|artist| !have.knows(&artist.name))
+        .collect();
+    for batch in missing.chunks(24) {
+        let mut fetched: Vec<(String, artists::Page)> = Vec::new();
+        let mut failed = false;
+        for group in batch.chunks(4) {
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = group
+                    .iter()
+                    .map(|artist| {
+                        scope.spawn(move || client.artist_page(&artist.name, Some(&artist.id)))
+                    })
+                    .collect();
+                jobs.into_iter().map(|job| job.join().ok()).collect()
+            });
+            for (artist, result) in group.iter().zip(results) {
+                match result {
+                    Some(Ok(page)) => fetched.push((artist.name.clone(), page)),
+                    _ => failed = true,
+                }
+            }
+        }
+        if !fetched.is_empty() {
+            artists::store(&path, &fetched);
+            handle.update(move |s, _| {
+                for (name, page) in fetched {
+                    s.artists.insert(&name, page);
+                }
+                s.want_artist();
+                s.rev += 1;
+            });
+        }
+        if failed {
+            return;
+        }
+    }
 }
 
 /// Fetches the whole of every library album that isn't cached yet, a few at a time, so album

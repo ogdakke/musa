@@ -72,9 +72,31 @@ impl Albums {
         self.map.get(id).filter(|full| !full.tracks.is_empty())
     }
 
-    /// Whether `id` was fetched, found or not.
+    /// Whether `id` was fetched, found or not. A stub wasn't.
     pub fn knows(&self, id: &str) -> bool {
-        self.map.contains_key(id)
+        self.map
+            .get(id)
+            .is_some_and(|full| full.item.id.is_empty() || !full.tracks.is_empty())
+    }
+
+    /// The album's name, artist and cover, known from a fetch or from a page that links to it.
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.map
+            .get(id)
+            .map(|full| &full.item)
+            .filter(|item| !item.id.is_empty())
+    }
+
+    /// Remembers an album another page links to, so its own page has a header at once. Its
+    /// tracks come when the page is opened. Not written to disk.
+    pub fn stub(&mut self, item: &Item) {
+        if !self.map.contains_key(&item.id) && self.map.len() < MAX {
+            let full = Full {
+                item: item.clone(),
+                ..Full::default()
+            };
+            self.map.insert(item.id.clone(), full);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -105,6 +127,10 @@ impl Albums {
 pub fn store(path: &Path, entries: &[(String, Full)]) {
     let _guard = FILE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut albums = Albums::load(path);
+    // Stubs live in memory only.
+    albums
+        .map
+        .retain(|_, full| full.item.id.is_empty() || !full.tracks.is_empty());
     for (key, full) in entries {
         albums.insert(key, full.clone());
     }

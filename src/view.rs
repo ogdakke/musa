@@ -94,6 +94,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             Nav::Home => home_page(s, look, content_w),
             Nav::Artists => artist_grid(s, look, content_w),
             Nav::Playlists => playlist_grid(s, look, content_w),
+            Nav::Artist(_) if s.artist_page().is_some() => artist_page(s, look, content_w),
             Nav::RecentlyAdded | Nav::Albums | Nav::Artist(_) => album_grid(s, look, content_w),
         }
     };
@@ -1116,9 +1117,11 @@ fn track_page(s: &State, look: Look) -> El {
                 format!("Nothing in your library matches “{query}”."),
             )
             .build(t),
-            None if on_page => {
-                Message::new("No Songs", "This playlist is empty.".to_owned()).build(t)
-            }
+            None if on_page => match hero(s, t, look.k.dark) {
+                // An album whose tracks are on their way: its header, then the rows.
+                Some(header) => header,
+                None => Message::new("No Songs", "This playlist is empty.".to_owned()).build(t),
+            },
             // An empty library during the first sync: draw the empty view, not a loading message.
             None => title(None),
         };
@@ -1219,25 +1222,34 @@ fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
         .child(artwork(s, t, art, Size::Tile, side, corner));
     if let Some(target) = &target {
         let more_key = format!("tile-more-{key}");
+        let menu_open = s.menu_key.as_deref() == Some(more_key.as_str());
         cover = cover
             .child(
-                tile_button(t, format!("tile-play-{key}"), "Play", &icons::PLAY)
-                    .pin(Some(space::S2), None, None, Some(space::S2))
-                    .on_press_tx({
-                        let target = target.clone();
-                        move |s: &mut State, tx| {
-                            tx.instant();
-                            s.play(&target);
-                        }
-                    }),
+                tile_button(
+                    t,
+                    format!("tile-play-{key}"),
+                    "Play",
+                    &icons::PLAY,
+                    menu_open,
+                )
+                .pin(Some(space::S2), None, None, Some(space::S2))
+                .on_press_tx({
+                    let target = target.clone();
+                    move |s: &mut State, tx| {
+                        tx.instant();
+                        s.play(&target);
+                    }
+                }),
             )
             .child(
-                tile_button(t, more_key.clone(), "More", &icons::MORE)
+                tile_button(t, more_key.clone(), "More", &icons::MORE, menu_open)
                     .pin(None, None, Some(space::S2), Some(space::S2))
                     .on_press_tx({
                         let target = target.clone();
                         move |s: &mut State, tx| {
                             tx.instant();
+                            s.menu_key = Some(more_key.clone());
+                            s.rev += 1;
                             menus::open(s, target.clone(), more_key.clone(), tx);
                         }
                     }),
@@ -1286,8 +1298,8 @@ fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
 /// A round `size-control` button over a tile's cover, on `overlay-scrim`. It shows while the
 /// pointer is on the tile, turns `accent-fill` under the pointer and shrinks to 92% when
 /// pressed.
-fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon) -> El {
-    row()
+fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon, shown: bool) -> El {
+    let button = row()
         .key(key)
         .role("button")
         .label(label.to_owned())
@@ -1299,8 +1311,13 @@ fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon) -> El 
         // No `hover_alone` here: it rests the tile's group, which hides this very button.
         .press_scale(0.92)
         .press_on_down()
-        .group_opacity(0.0, 1.0)
-        .child(icon(glyph, 14.0).color(t.on_overlay))
+        .child(icon(glyph, 14.0).color(t.on_overlay));
+    // While the tile's menu is open the pointer is on the menu, and the buttons stay.
+    if shown {
+        button
+    } else {
+        button.group_opacity(0.0, 1.0)
+    }
 }
 
 fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
@@ -1328,9 +1345,13 @@ fn artist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         key: artist.id.clone(),
         title: &artist.name,
         sub: None,
-        art: at
-            .and_then(|a| s.lib.artist_art.get(a))
-            .map_or("", String::as_str),
+        // The artist's picture once their page is known, a cover of theirs until then.
+        art: match s.artists.get(&artist.name) {
+            Some(page) if !page.artwork.is_empty() => &page.artwork,
+            _ => at
+                .and_then(|a| s.lib.artist_art.get(a))
+                .map_or("", String::as_str),
+        },
         round: true,
         nav: Nav::Artist(artist.name.clone()),
         target: None,
@@ -1468,6 +1489,207 @@ fn album_grid(s: &State, look: Look, content_w: f32) -> El {
     grid_page(s, look, content_w, left, s.grid.len(), key, album_tile)
 }
 
+/// A row of tiles that scrolls sideways, as every shelf does. It sits in a page with
+/// `space-8` at the sides and runs to both edges of it, so tiles scroll out under nothing.
+fn strip(key: String, tiles: Vec<El>) -> El {
+    let mut line = row().px(space::S8).gap(space::S4);
+    for tile in tiles {
+        line = line.child(tile);
+    }
+    row()
+        .key(key)
+        .mx(-space::S8)
+        .scroll_x()
+        // A sideways scroll here moves the shelf. It doesn't go back or forward.
+        .on_wheel(|s: &mut State, _: rune::WheelEvent, _| {
+            s.swipe_block = true;
+            false
+        })
+        .child(line)
+}
+
+/// A heading over a section of a page.
+fn section_title(t: &Theme, title: &str) -> El {
+    text(title.to_owned())
+        .font(type_::HEADLINE)
+        .color(t.text_primary)
+        .truncate()
+}
+
+/// An artist's page: their picture across the top with the name and Play, the latest release
+/// beside the top songs, then albums and singles. All of it is Apple Music's, cached.
+fn artist_page(s: &State, look: Look, content_w: f32) -> El {
+    let t = look.t;
+    let Some(page) = s.artist_page() else {
+        return el();
+    };
+    let hero_h = (content_w * 0.46).clamp(300.0, 520.0);
+    let mut band = el()
+        .key("artist-hero")
+        .w_full()
+        .h(hero_h)
+        // Up under the top bar, to the edge of the window.
+        .mt(-(BAR_H - space::S4))
+        .fill(t.artwork_placeholder);
+    if let Some(image) = s.art.get(&page.artwork, Size::Hero) {
+        let still = STILL.load(Ordering::Relaxed);
+        let opacity = if still {
+            1.0
+        } else {
+            s.art.opacity(&page.artwork, Size::Hero)
+        };
+        band = band.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                .opacity(opacity),
+        );
+    }
+    let play = row()
+        .key("artist-play")
+        .role("button")
+        .label("Play")
+        .size(48.0, 48.0)
+        .radius(24.0)
+        .center()
+        .fill(t.accent_fill)
+        .press_scale(0.94)
+        .press_on_down()
+        .on_press_tx(|s: &mut State, tx| {
+            tx.instant();
+            s.play(&Target::Top(0));
+        })
+        .child(icon(&icons::PLAY, 20.0).color(t.on_accent));
+    let band = band
+        // The picture fades into the page.
+        .child(
+            el().pin(Some(0.0), Some(hero_h * 0.35), Some(0.0), Some(0.0))
+                .gradient(t.bg_window.alpha(0.0), t.bg_window),
+        )
+        .child(
+            col()
+                .pin(Some(0.0), None, Some(0.0), Some(space::S4))
+                .items_center()
+                .gap(space::S4)
+                .child(
+                    text(page.name.clone())
+                        .key("page-title")
+                        .font(type_::LARGE_TITLE)
+                        .color(t.text_primary)
+                        .truncate()
+                        .selectable(true),
+                )
+                .child(if page.top.is_empty() { el() } else { play }),
+        );
+
+    let mut body = col().key("artist").w_full().gap(space::S8).child(band);
+
+    // Latest release beside the top songs.
+    let mut lead = row().w_full().px(space::S8).gap(space::S8).items_start();
+    if let Some(latest) = &page.latest {
+        let nav = s.release_nav(&latest.item);
+        let facts = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(space::S1)
+            .child(
+                text(day(&latest.release_date).to_uppercase())
+                    .font(type_::CAPTION)
+                    .color(t.text_secondary),
+            )
+            .child(
+                text(latest.item.name.clone())
+                    .font(type_::BODY_STRONG)
+                    .color(t.text_primary)
+                    .truncate(),
+            )
+            .child(
+                text(count(latest.tracks as usize, "song"))
+                    .font(type_::CALLOUT)
+                    .color(t.text_secondary),
+            );
+        lead = lead.child(
+            col()
+                .key("artist-latest")
+                .w(300.0)
+                .gap(space::S3)
+                .child(section_title(t, "Latest Release"))
+                .child(
+                    row()
+                        .key("latest-release")
+                        .role("button")
+                        .label(latest.item.name.clone())
+                        .w_full()
+                        .gap(space::S4)
+                        .center_y()
+                        .press_on_down()
+                        .on_press_tx(move |s: &mut State, tx| {
+                            tx.instant();
+                            s.go(nav.clone());
+                        })
+                        .child(artwork(
+                            s,
+                            t,
+                            &latest.item.artwork,
+                            Size::Tile,
+                            120.0,
+                            radius::MD,
+                        ))
+                        .child(facts),
+                ),
+        );
+    }
+    if !page.top.is_empty() {
+        let mut songs = col().w_full();
+        for (i, song) in page.top.iter().take(5).enumerate() {
+            songs = songs.child(song_line(s, t, song, Target::Top(i), i));
+        }
+        lead = lead.child(
+            col()
+                .key("artist-top")
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(space::S2)
+                .child(section_title(t, "Top Songs"))
+                // The rows run wider than the heading, so a row's highlight has room.
+                .child(songs.mx(-space::S2)),
+        );
+    }
+    if page.latest.is_some() || !page.top.is_empty() {
+        body = body.child(lead);
+    }
+
+    let (_, side) = grid_columns(content_w - 2.0 * space::S8);
+    for (title, releases) in [("Albums", &page.albums), ("Singles & EPs", &page.singles)] {
+        if releases.is_empty() {
+            continue;
+        }
+        let mut tiles = Vec::new();
+        {
+            for release in releases.iter() {
+                let spec = Tile {
+                    key: format!("{title}-{}", release.item.id),
+                    title: &release.item.name,
+                    sub: Some(release.release_date.get(..4).unwrap_or_default().to_owned()),
+                    art: &release.item.artwork,
+                    round: false,
+                    nav: s.release_nav(&release.item),
+                    target: Some(Target::Remote(release.item.id.clone())),
+                };
+                tiles.push(tile(s, t, spec, side));
+            }
+        }
+        body = body.child(
+            col()
+                .w_full()
+                .px(space::S8)
+                .gap(space::S3)
+                .child(section_title(t, title))
+                .child(strip(format!("strip-{title}"), tiles)),
+        );
+    }
+    shell(s, look, format!("artist-{}", s.page), body, false)
+}
+
 /// Home: Apple Music's recommendations as shelves. Each is a `headline` over one row of tiles,
 /// as many as fit, with `space-10` between shelves. All of it comes from the cache.
 fn home_page(s: &State, look: Look, content_w: f32) -> El {
@@ -1482,11 +1704,11 @@ fn home_page(s: &State, look: Look, content_w: f32) -> El {
             .child(Message::new("Nothing Here Yet", message).build(t));
         return shell(s, look, page, body, false);
     }
-    let (columns, side) = grid_columns(content_w - 2.0 * space::S8);
+    let (_, side) = grid_columns(content_w - 2.0 * space::S8);
     let mut shelves = col().key("home").w_full().px(space::S8).gap(space::S10);
     for (n, shelf) in s.home.shelves.iter().enumerate() {
-        let mut tiles = row().w_full().gap(space::S4);
-        for item in shelf.items.iter().take(columns) {
+        let mut tiles = Vec::new();
+        for item in &shelf.items {
             let spec = Tile {
                 // The same album can sit on two shelves.
                 key: format!("{n}-{}", item.id),
@@ -1497,7 +1719,7 @@ fn home_page(s: &State, look: Look, content_w: f32) -> El {
                 nav: Nav::Remote(item.id.clone()),
                 target: Some(Target::Remote(item.id.clone())),
             };
-            tiles = tiles.child(tile(s, t, spec, side));
+            tiles.push(tile(s, t, spec, side));
         }
         shelves = shelves.child(
             col()
@@ -1510,7 +1732,7 @@ fn home_page(s: &State, look: Look, content_w: f32) -> El {
                         .color(t.text_primary)
                         .truncate(),
                 )
-                .child(tiles),
+                .child(strip(format!("strip-{n}"), tiles)),
         );
     }
     shell(

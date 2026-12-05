@@ -39,6 +39,7 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
     let song: Option<Song> = match &target {
         Target::Track(i) => s.track(*i).cloned(),
         Target::Catalog(i) => s.catalog.get(*i).cloned(),
+        Target::Top(i) => s.artist_page().and_then(|page| page.top.get(*i)).cloned(),
         Target::Playing => s.player.current().cloned(),
         Target::Album(_) | Target::Playlist(_) | Target::Remote(_) => None,
     };
@@ -50,8 +51,10 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
             Some(id.clone()),
             s.lib.album(id).map(|album| album.artist.clone()),
         ),
-        (_, Some(song)) if in_library => (
-            Some(song.album_id.clone()).filter(|id| !id.is_empty()),
+        // Every song has an artist page. A library song names its album too. Any other
+        // song's album is looked up when asked for.
+        (_, Some(song)) => (
+            Some(song.album_id.clone()).filter(|id| in_library && !id.is_empty()),
             Some(song.artist.clone()).filter(|name| !name.is_empty()),
         ),
         _ => (None, None),
@@ -107,6 +110,9 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
     let songs = s.songs_of(&target);
     tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
         tx.instant();
+        if s.menu_key.take().is_some() {
+            s.rev += 1;
+        }
         match picked {
             Some("next") => s.player.play_next(songs),
             Some("last") => s.player.play_last(songs),

@@ -209,6 +209,26 @@ fn main() {
                 Err(err) => println!("FAILED: {err}"),
             })
         }
+        ["--artist", name] => {
+            // Fetches one artist's page into the cache and says what it holds.
+            let name = name.to_owned();
+            cli(move || match api::Client::new().artist_page(&name, None) {
+                Ok(page) => {
+                    println!(
+                        "{}: {} top songs, {} albums, {} singles, latest {:?}, picture {}",
+                        page.name,
+                        page.top.len(),
+                        page.albums.len(),
+                        page.singles.len(),
+                        page.latest.as_ref().map(|r| &r.item.name),
+                        !page.artwork.is_empty()
+                    );
+                    let path = musa::artists::Artists::default_path();
+                    musa::artists::store(&path, &[(name, page)]);
+                }
+                Err(err) => println!("FAILED: {err}"),
+            })
+        }
         ["--play-test"] => cli(play_test),
         ["--search", term] => {
             let term = term.to_owned();
@@ -243,6 +263,7 @@ fn main() {
         },
         home: musa::home::Home::load(&musa::home::Home::default_path()),
         albums: musa::albums::Albums::load(&musa::albums::Albums::default_path()),
+        artists: musa::artists::Artists::load(&musa::artists::Artists::default_path()),
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
@@ -251,6 +272,7 @@ fn main() {
         player: musa::player::Player::silent(),
         home: musa::home::Home::default(),
         albums: musa::albums::Albums::default(),
+        artists: musa::artists::Artists::default(),
     };
     let app = musa::app(
         move || boot.join().unwrap_or_else(|_| fallback()),
