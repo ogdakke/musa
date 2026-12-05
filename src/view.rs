@@ -13,7 +13,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let (status, action) = match &s.account {
         Account::Disconnected(AuthStatus::Denied | AuthStatus::Restricted) => (
-            "Apple Music access is off for Cadence. Turn it on in System Settings, Privacy & Security, Media & Apple Music.".to_owned(),
+            "Apple Music access is off for Musa. Turn it on in System Settings, Privacy & Security, Media & Apple Music.".to_owned(),
             Some("Try again"),
         ),
         Account::Disconnected(_) => ("Not connected to Apple Music.".to_owned(), Some("Connect Apple Music")),
@@ -32,7 +32,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(16.0)
         .padding(24.0)
         .fill(t.bg)
-        .child(text("Cadence").font(type_::TITLE).color(t.text))
+        .child(text("Musa").font(type_::TITLE).color(t.text))
         .child(
             text(status)
                 .key("status")

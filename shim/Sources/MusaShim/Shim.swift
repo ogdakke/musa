@@ -6,11 +6,11 @@ import Foundation
 import MusicKit
 
 /// `status` is 0 on success (payload is the result) and 1 on failure (payload is the error text).
-public typealias CkCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
+public typealias MusaCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
 
 private struct Reply: @unchecked Sendable {
     let ctx: UnsafeMutableRawPointer?
-    let cb: CkCallback
+    let cb: MusaCallback
 
     func ok(_ payload: String) { payload.withCString { cb(ctx, 0, $0) } }
     func fail(_ error: Error) { String(describing: error).withCString { cb(ctx, 1, $0) } }
@@ -27,21 +27,21 @@ private func code(_ status: MusicAuthorization.Status) -> Int32 {
 }
 
 /// Current Apple Music authorization for this app. Never prompts.
-@_cdecl("ck_auth_status")
-public func ckAuthStatus() -> Int32 {
+@_cdecl("musa_auth_status")
+public func musaAuthStatus() -> Int32 {
     code(MusicAuthorization.currentStatus)
 }
 
 /// Shows the system consent dialog if the user has not decided yet. Payload: the status code.
-@_cdecl("ck_request_authorization")
-public func ckRequestAuthorization(_ ctx: UnsafeMutableRawPointer?, _ cb: CkCallback) {
+@_cdecl("musa_request_authorization")
+public func musaRequestAuthorization(_ ctx: UnsafeMutableRawPointer?, _ cb: MusaCallback) {
     let reply = Reply(ctx: ctx, cb: cb)
     Task { reply.ok(String(code(await MusicAuthorization.request()))) }
 }
 
 /// Developer token minted by the system for this app's bundle ID. Needs no user consent.
-@_cdecl("ck_developer_token")
-public func ckDeveloperToken(_ ignoreCache: Bool, _ ctx: UnsafeMutableRawPointer?, _ cb: CkCallback) {
+@_cdecl("musa_developer_token")
+public func musaDeveloperToken(_ ignoreCache: Bool, _ ctx: UnsafeMutableRawPointer?, _ cb: MusaCallback) {
     let reply = Reply(ctx: ctx, cb: cb)
     Task {
         do {
@@ -52,9 +52,9 @@ public func ckDeveloperToken(_ ignoreCache: Bool, _ ctx: UnsafeMutableRawPointer
 }
 
 /// Music User Token for the signed-in Apple Account. Requires authorization.
-@_cdecl("ck_user_token")
-public func ckUserToken(
-    _ developerToken: UnsafePointer<CChar>, _ ignoreCache: Bool, _ ctx: UnsafeMutableRawPointer?, _ cb: CkCallback
+@_cdecl("musa_user_token")
+public func musaUserToken(
+    _ developerToken: UnsafePointer<CChar>, _ ignoreCache: Bool, _ ctx: UnsafeMutableRawPointer?, _ cb: MusaCallback
 ) {
     let reply = Reply(ctx: ctx, cb: cb)
     let developerToken = String(cString: developerToken)
@@ -67,8 +67,8 @@ public func ckUserToken(
 }
 
 /// Payload: "1" if the account can play catalog content (an active subscription), else "0".
-@_cdecl("ck_can_play_catalog")
-public func ckCanPlayCatalog(_ ctx: UnsafeMutableRawPointer?, _ cb: CkCallback) {
+@_cdecl("musa_can_play_catalog")
+public func musaCanPlayCatalog(_ ctx: UnsafeMutableRawPointer?, _ cb: MusaCallback) {
     let reply = Reply(ctx: ctx, cb: cb)
     Task {
         do { reply.ok(try await MusicSubscription.current.canPlayCatalogContent ? "1" : "0") } catch { reply.fail(error) }

@@ -31,7 +31,7 @@ fn main() {
         "cargo:rustc-link-search=native={}",
         String::from_utf8(bin.stdout).unwrap().trim()
     );
-    println!("cargo:rustc-link-lib=static=CadenceShim");
+    println!("cargo:rustc-link-lib=static=MusaShim");
 
     // The static library autolinks the Swift runtime; the linker needs to know where it lives.
     let xcrun = |args: &[&str]| {

@@ -1,8 +1,7 @@
 # Plan
 
-Cadence is a native macOS Apple Music client. Rune draws the UI, Rust talks to the Apple Music
-API, and a small Swift shim over MusicKit handles sign-in and playback. "Cadence" is a working
-name.
+Musa is a native macOS Apple Music client. Rune draws the UI, Rust talks to the Apple Music
+API, and a small Swift shim over MusicKit handles sign-in and playback.
 
 The goal is speed. Launch to a usable library in under a second, scroll 50k songs without a
 dropped frame, search the local library as you type.
@@ -84,7 +83,7 @@ src/
   store/         SQLite library cache and search index          (milestone 1)
   player.rs      queue and transport state, fed by shim events  (milestone 2)
 shim/            Swift package, C ABI over MusicKit
-scripts/bundle   builds and signs target/Cadence.app
+scripts/bundle   builds and signs target/Musa.app
 ```
 
 - HTTP: `ureq` on rune's task threads. Rune has no client or async runtime, and blocking calls on

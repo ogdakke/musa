@@ -1,4 +1,4 @@
-# Cadence
+# Musa
 
 A native macOS Apple Music client built on [Rune](https://github.com/anomalyco/rune). See
 [PLAN.md](PLAN.md).
@@ -16,8 +16,8 @@ Needs Xcode, macOS 14 or later, and a paid Apple Developer membership.
 
 ```sh
 scripts/bundle
-target/Cadence.app/Contents/MacOS/cadence --auth-request
-open target/Cadence.app
+target/Musa.app/Contents/MacOS/musa --auth-request
+open target/Musa.app
 ```
 
 `--auth-check` prints the authorization state and tries the developer token without showing

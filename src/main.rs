@@ -79,7 +79,7 @@ fn main() {
         _ => {}
     }
     let app = App::new(AppSpec::new(
-        "Cadence",
+        "Musa",
         (420.0, 260.0),
         || unreachable!(),
         view::view,
@@ -99,7 +99,7 @@ mod tests {
 
     fn runtime(account: Account) -> Runtime<State> {
         let handle = App::new(AppSpec::new(
-            "Cadence",
+            "Musa",
             (420.0, 260.0),
             || unreachable!(),
             view::view,

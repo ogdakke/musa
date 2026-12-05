@@ -2,8 +2,8 @@
 import PackageDescription
 
 let package = Package(
-    name: "CadenceShim",
+    name: "MusaShim",
     platforms: [.macOS(.v14)],
-    products: [.library(name: "CadenceShim", type: .static, targets: ["CadenceShim"])],
-    targets: [.target(name: "CadenceShim", swiftSettings: [.swiftLanguageMode(.v5)])]
+    products: [.library(name: "MusaShim", type: .static, targets: ["MusaShim"])],
+    targets: [.target(name: "MusaShim", swiftSettings: [.swiftLanguageMode(.v5)])]
 )

@@ -6,16 +6,16 @@ use std::sync::mpsc;
 type Callback = extern "C" fn(*mut c_void, i32, *const c_char);
 
 unsafe extern "C" {
-    fn ck_auth_status() -> i32;
-    fn ck_request_authorization(ctx: *mut c_void, cb: Callback);
-    fn ck_developer_token(ignore_cache: bool, ctx: *mut c_void, cb: Callback);
-    fn ck_user_token(
+    fn musa_auth_status() -> i32;
+    fn musa_request_authorization(ctx: *mut c_void, cb: Callback);
+    fn musa_developer_token(ignore_cache: bool, ctx: *mut c_void, cb: Callback);
+    fn musa_user_token(
         developer_token: *const c_char,
         ignore_cache: bool,
         ctx: *mut c_void,
         cb: Callback,
     );
-    fn ck_can_play_catalog(ctx: *mut c_void, cb: Callback);
+    fn musa_can_play_catalog(ctx: *mut c_void, cb: Callback);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,20 +75,20 @@ fn call(start: impl FnOnce(*mut c_void, Callback)) -> Result<String, String> {
 /// Current authorization. Cheap, never prompts.
 pub fn auth_status() -> AuthStatus {
     // SAFETY: no arguments, no preconditions.
-    AuthStatus::from_code(unsafe { ck_auth_status() })
+    AuthStatus::from_code(unsafe { musa_auth_status() })
 }
 
 /// Shows the system consent dialog if needed. Blocks until the user answers.
 pub fn request_authorization() -> Result<AuthStatus, String> {
     // SAFETY: `call` supplies a context/callback pair the shim uses once.
-    let code = call(|ctx, cb| unsafe { ck_request_authorization(ctx, cb) })?;
+    let code = call(|ctx, cb| unsafe { musa_request_authorization(ctx, cb) })?;
     Ok(AuthStatus::from_code(code.parse().unwrap_or(-1)))
 }
 
 /// Developer token for this app's bundle ID. Blocks. Needs no user consent.
 pub fn developer_token(ignore_cache: bool) -> Result<String, String> {
     // SAFETY: as above.
-    call(|ctx, cb| unsafe { ck_developer_token(ignore_cache, ctx, cb) })
+    call(|ctx, cb| unsafe { musa_developer_token(ignore_cache, ctx, cb) })
 }
 
 /// Both tokens. Blocks. Pass `ignore_cache` after the API answers 401 or 403.
@@ -97,12 +97,12 @@ pub fn tokens(ignore_cache: bool) -> Result<Tokens, String> {
     let c_developer = CString::new(developer.clone()).map_err(|e| e.to_string())?;
     // SAFETY: `c_developer` outlives the call; the shim copies it before returning.
     let user =
-        call(|ctx, cb| unsafe { ck_user_token(c_developer.as_ptr(), ignore_cache, ctx, cb) })?;
+        call(|ctx, cb| unsafe { musa_user_token(c_developer.as_ptr(), ignore_cache, ctx, cb) })?;
     Ok(Tokens { developer, user })
 }
 
 /// Whether the account has a subscription that can play the catalog. Blocks.
 pub fn can_play_catalog() -> Result<bool, String> {
     // SAFETY: as above.
-    Ok(call(|ctx, cb| unsafe { ck_can_play_catalog(ctx, cb) })? == "1")
+    Ok(call(|ctx, cb| unsafe { musa_can_play_catalog(ctx, cb) })? == "1")
 }
