@@ -219,6 +219,7 @@ pub mod icons {
         MORE,
         "M4.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM9.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM14.2 8a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0z"
     );
+    outline!(SORT, "M2 4h12M4 8h8M6 12h4");
     outline!(QUEUE, "M2 4h12M2 8h12M2 12h8");
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");

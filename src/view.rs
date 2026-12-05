@@ -108,7 +108,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(el().w_full().h(1.0).fill(t.separator))
         .child(transport(s, look));
     let mut layer = Vec::new();
-    let body = menu(s, look, body, &mut layer);
+    // One menu at a time, and one wrapper: two would each shrink the body to fit.
+    let body = if s.sort_menu.is_some() {
+        sort_menu(s, look, body, &mut layer)
+    } else {
+        menu(s, look, body, &mut layer)
+    };
     rune_kit::root(body, layer)
 }
 
@@ -230,7 +235,9 @@ fn filter_field(s: &State, t: &Theme) -> El {
 
 /// The line above a list: what it holds on the left, the filter on the right.
 fn tools(s: &State, t: &Theme, left: El) -> El {
-    row()
+    let sortable =
+        s.query().is_some() || matches!(s.nav, Nav::Songs | Nav::Album(_) | Nav::Playlist(_));
+    let line = row()
         .key("tools")
         .w_full()
         .px(space::S8)
@@ -238,8 +245,68 @@ fn tools(s: &State, t: &Theme, left: El) -> El {
         .gap(space::S3)
         .center_y()
         .child(left)
-        .child(el().grow(1.0))
-        .child(filter_field(s, t))
+        .child(el().grow(1.0));
+    let line = if sortable {
+        line.child(sort_button(t))
+    } else {
+        line
+    };
+    line.child(filter_field(s, t))
+}
+
+/// The button beside the filter that opens the sort menu.
+fn sort_button(t: &Theme) -> El {
+    icon_button(
+        t,
+        "sort-button",
+        "Sort and Play",
+        &icons::SORT,
+        t.text_secondary,
+    )
+    .on_press_tx(|s: &mut State, tx| {
+        tx.instant();
+        s.sort_menu = tx.press_point().map(|at| rune::PointerPress {
+            x: at.window_x,
+            y: at.window_y,
+        });
+    })
+}
+
+/// The menu behind the sort button: every way to order the track list, then Play and Shuffle.
+fn sort_menu(s: &State, look: Look, body: El, layer: &mut Vec<El>) -> El {
+    let sort = s.sort();
+    let act = |title: &str, action: fn(&mut State)| {
+        MenuItem::new(title.to_owned()).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
+            s.sort_menu = None;
+            action(s);
+        })
+    };
+    let by = |title: &str, key: SortKey, action: fn(&mut State)| {
+        act(title, action).checked(sort.is_some_and(|sort| sort.key == key))
+    };
+    let mut menu = context_menu("song-menu", body, s.sort_menu)
+        .label("Sort By")
+        .item(by("Date Added", SortKey::Added, |s| {
+            s.set_sort(SortKey::Added)
+        }))
+        .item(by("Title", SortKey::Title, |s| s.set_sort(SortKey::Title)))
+        .item(by("Artist", SortKey::Artist, |s| {
+            s.set_sort(SortKey::Artist)
+        }))
+        .item(by("Album", SortKey::Album, |s| s.set_sort(SortKey::Album)))
+        .item(by("Time", SortKey::Time, |s| s.set_sort(SortKey::Time)));
+    if sort.is_some() {
+        menu = menu.separator().item(
+            act("Reverse Order", State::reverse_sort)
+                .checked(sort.is_some_and(|sort| sort.descending)),
+        );
+    }
+    menu.separator()
+        .item(act("Play", |s| s.play_all(false)))
+        .item(act("Shuffle", |s| s.play_all(true)))
+        .on_close(|s: &mut State| s.sort_menu = None)
+        .build(look.k, layer)
 }
 
 /// "1,234 songs".
@@ -445,10 +512,10 @@ fn head_cell(s: &State, t: &Theme, label: &str, key: SortKey) -> El {
 /// Width of the Date Added column.
 const ADDED_W: f32 = 84.0;
 
-/// Whether the list shows when each song was added. An album page doesn't: its songs share
-/// one date.
+/// Whether the list has a Date Added column. An album page doesn't: its songs share one date.
+/// Nor does a playlist: Apple gives no dates there, so the sort menu orders it instead.
 fn dated(s: &State) -> bool {
-    !compact(s)
+    matches!(s.tracks, crate::Tracks::Songs(_)) && !compact(s)
 }
 
 /// "2026-12-03" as "3 Dec 2026".

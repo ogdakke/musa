@@ -376,11 +376,33 @@ fn a_playlist_opens_with_its_newest_song_first() {
         ["Song 300", "Song 7", "Song 7"],
         "the last song added leads"
     );
-    rt.click("sort-Date Added");
+    rt.update(|s, _| s.reverse_sort());
     rt.frame(1.0 / 60.0);
     assert_eq!(
         names(&rt),
         ["Song 7", "Song 7", "Song 300"],
         "flipped: the playlist's own order"
     );
+}
+
+#[test]
+fn the_sort_menu_orders_a_playlist_and_plays_it() {
+    let mut rt = runtime(library());
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("sort-Date Added").is_none(),
+        "no date column where there are no dates"
+    );
+    rt.click("sort-button");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sort_menu.is_some());
+    rt.update(|s, _| {
+        s.sort_menu = None;
+        s.set_sort(musa::prefs::SortKey::Title);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.track(0).map(|s| s.name.as_str()), Some("Song 300"));
+    rt.update(|s, _| s.play_all(true));
+    assert!(rt.state.player.queue.shuffle && rt.state.player.playing());
 }

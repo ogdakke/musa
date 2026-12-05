@@ -111,6 +111,8 @@ pub struct State {
     pub queue_open: bool,
     /// The open right-click menu and where it opened.
     pub menu: Option<(Target, PointerPress)>,
+    /// Where the sort menu beside the filter is open, if it is.
+    pub sort_menu: Option<PointerPress>,
     /// Where the scrubber is while it is dragged, in seconds.
     pub scrub: Option<f32>,
     /// Counts up while a song plays. The now-playing bars take their heights from it.
@@ -154,6 +156,7 @@ impl State {
             player,
             queue_open: false,
             menu: None,
+            sort_menu: None,
             scrub: None,
             beat: 0,
             list_active: false,
@@ -206,6 +209,43 @@ impl State {
             .copied()
             // Songs and playlists open newest first. An album keeps its track order.
             .or((list == "songs" || list.starts_with("playlist:")).then_some(newest_first))
+    }
+
+    /// Sorts the track list by `key` in its natural order. From the sort menu.
+    pub fn set_sort(&mut self, key: SortKey) {
+        let list = self.list_key();
+        self.prefs.sorts.insert(
+            list,
+            Sort {
+                key,
+                descending: false,
+            },
+        );
+        self.prefs.save();
+        self.page += 1;
+        self.refresh();
+    }
+
+    /// Flips the track list's order. An album page in track order has nothing to flip.
+    pub fn reverse_sort(&mut self) {
+        let Some(sort) = self.sort() else { return };
+        let list = self.list_key();
+        self.prefs.sorts.insert(
+            list,
+            Sort {
+                descending: !sort.descending,
+                ..sort
+            },
+        );
+        self.prefs.save();
+        self.page += 1;
+        self.refresh();
+    }
+
+    /// Plays the track list from the top, shuffled or not.
+    pub fn play_all(&mut self, shuffle: bool) {
+        self.player.queue.shuffle = shuffle;
+        self.play_track(0);
     }
 
     /// A click on a column heading: sorts by it, flips it, then goes back to the list's order.
@@ -511,6 +551,12 @@ const SCENES: &[Scene] = &[
         s.player.next();
         s.queue_open = true;
     }),
+    ("sort-menu", |s| {
+        if let Some(id) = s.lib.playlists.first().map(|p| p.id.clone()) {
+            s.go(Nav::Playlist(id));
+        }
+        s.sort_menu = Some(PointerPress { x: 820.0, y: 300.0 });
+    }),
     ("search", |s| {
         s.search = TextEdit::new("love");
         s.refresh();
@@ -543,7 +589,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
         Key::Command('f') => tx.focus("search", false),
         Key::Escape => {
-            if s.menu.take().is_none() {
+            if s.menu.take().is_none() && s.sort_menu.take().is_none() {
                 let searching = s.query().is_some();
                 s.search = TextEdit::new("");
                 s.filter = TextEdit::new("");
