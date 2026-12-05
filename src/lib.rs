@@ -7,13 +7,13 @@ pub mod model;
 pub mod musickit;
 pub mod store;
 pub mod sync;
+pub mod theme;
 pub mod view;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::{App, AppHandle, AppSpec, Chrome, ImageCache, TextEdit, Waker};
-use rune_kit::shell::PaneState;
 
 use art::Art;
 use library::Library;
@@ -63,7 +63,8 @@ pub struct State {
     pub grid: Vec<u32>,
     /// Changes whenever `tracks` or `grid` do. Lists key their contents on it.
     pub rev: u64,
-    pub sidebar: PaneState,
+    /// The selected row of the track list, if any.
+    pub selected: Option<usize>,
     pub art: Art,
     pub syncing: bool,
     pub sync_error: Option<String>,
@@ -85,7 +86,7 @@ impl State {
             tracks: Tracks::Songs(Vec::new()),
             grid: Vec::new(),
             rev: 0,
-            sidebar: PaneState::new(240.0).range(180.0, 420.0),
+            selected: None,
             art: Art::new(art_dir),
             syncing: false,
             sync_error: None,
@@ -125,6 +126,7 @@ impl State {
             Nav::Artist(name) => lib.albums_by(name),
             _ => Vec::new(),
         };
+        self.selected = None;
         self.rev += 1;
     }
 
@@ -148,12 +150,13 @@ impl State {
         self.refresh();
     }
 
-    /// Asks for consent if needed, then syncs. The dialog blocks, so this runs on a task thread.
+    /// Asks for consent if needed, then syncs. Also the retry after a failed sync. The dialog blocks, so this runs on a task thread.
     pub fn connect(&mut self) {
         if self.account == Account::Connecting {
             return;
         }
         self.account = Account::Connecting;
+        self.sync_error = None;
         let handle = self.handle.clone();
         let spawned = rune::task::spawn("connect", move || {
             let account = match musickit::request_authorization() {
@@ -222,6 +225,8 @@ pub struct Boot {
 /// The app, drawing `boot()`'s library. `boot` runs once, before the first frame.
 pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State> {
     let spec = AppSpec {
+        // The system font, as the design system asks: SF Pro on the Mac. Never bundled.
+        families: (".AppleSystemUIFont, .SF NS, Helvetica Neue", "ui-monospace"),
         setup: Some(setup),
         scenes: SCENES,
         min_size: Some((720.0, 480.0)),
@@ -229,7 +234,7 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     };
     let chrome = Chrome {
         full_size_content: true,
-        traffic_lights: Some((16.0, 17.0)),
+        traffic_lights: Some((14.0, 14.0)),
         drag_regions: true,
     };
     let app = App::new(spec).chrome(chrome);
