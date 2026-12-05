@@ -180,6 +180,44 @@ pub mod icons {
         NOTE,
         "M6 12.2V3.6l7-1.4v8.4M6 12.2a1.8 1.5 0 1 1-3.6 0 1.8 1.5 0 0 1 3.6 0zM13 10.6a1.8 1.5 0 1 1-3.6 0 1.8 1.5 0 0 1 3.6 0z"
     );
+    macro_rules! solid {
+        ($name:ident, $d:literal) => {
+            pub static $name: Icon = Icon {
+                name: stringify!($name),
+                view: 16.0,
+                body: concat!(r#"<path fill="currentColor" d=""#, $d, r#""/>"#),
+            };
+        };
+    }
+
+    solid!(
+        PLAY,
+        "M4.5 2.8v10.4a.6.6 0 0 0 .9.5l8.4-5.2a.6.6 0 0 0 0-1L5.4 2.3a.6.6 0 0 0-.9.5z"
+    );
+    solid!(PAUSE, "M4 2.5h2.6v11H4zM9.4 2.5H12v11H9.4z");
+    solid!(
+        NEXT,
+        "M2 3.2v9.6a.5.5 0 0 0 .8.4L8 9.4v3.4a.5.5 0 0 0 .8.4l5-4.8a.5.5 0 0 0 0-.8l-5-4.8a.5.5 0 0 0-.8.4v3.4L2.8 2.8a.5.5 0 0 0-.8.4z"
+    );
+    solid!(
+        PREVIOUS,
+        "M14 3.2v9.6a.5.5 0 0 1-.8.4L8 9.4v3.4a.5.5 0 0 1-.8.4l-5-4.8a.5.5 0 0 1 0-.8l5-4.8a.5.5 0 0 1 .8.4v3.4l5.2-3.8a.5.5 0 0 1 .8.4z"
+    );
+    outline!(
+        SHUFFLE,
+        "M2 4.5h2.2c1.2 0 2.2.6 2.8 1.6l2 3.8c.6 1 1.6 1.6 2.8 1.6H14M12 9.5l2 2-2 2M14 4.5h-2.2c-.8 0-1.5.3-2 .8M12 2.5l2 2-2 2M2 11.5h2.2c.8 0 1.5-.3 2-.8"
+    );
+    outline!(
+        REPEAT,
+        "M3 7V6a2 2 0 0 1 2-2h8M11 2l2 2-2 2M13 9v1a2 2 0 0 1-2 2H3M5 14l-2-2 2-2"
+    );
+    outline!(
+        REPEAT_ONE,
+        "M3 7V6a2 2 0 0 1 2-2h8M11 2l2 2-2 2M13 9v1a2 2 0 0 1-2 2H3M5 14l-2-2 2-2M8 6.6v3"
+    );
+    outline!(QUEUE, "M2 4h12M2 8h12M2 12h8");
+    outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
+    outline!(UP, "M8 13V3M4 7l4-4 4 4");
     outline!(
         PLAYLIST,
         "M2 4h9M2 7.5h9M2 11h5M13.5 5v6.2M13.5 11.2a1.6 1.3 0 1 1-3.2 0 1.6 1.3 0 0 1 3.2 0z"

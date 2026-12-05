@@ -56,6 +56,48 @@ fn sync_cli() -> Result<(), sync::SyncError> {
     Ok(())
 }
 
+/// Plays the newest song for a few seconds, seeks near its end to see the next one take over,
+/// then stops. Prints every player event.
+fn play_test() {
+    use std::time::Duration;
+    let lib = store::Store::open(&sync::cache_path())
+        .and_then(|store| sync::load_library(&store))
+        .unwrap_or_default();
+    let item = |tag: u64, song: &musa::model::Song| musickit::PlayItem {
+        tag,
+        id: song.id.clone(),
+        catalog_id: song.catalog_id.clone(),
+        name: song.name.clone(),
+        artist: song.artist.clone(),
+        album: song.album.clone(),
+        duration_ms: song.duration_ms,
+    };
+    let (Some(first), Some(second), Some(third)) =
+        (lib.songs.first(), lib.songs.get(1), lib.songs.get(2))
+    else {
+        println!("FAILED: the cache has fewer than three songs");
+        return;
+    };
+    musickit::player_start(|event| println!("event: {event:?}"));
+    println!(
+        "play: {} ({} ms), then {}",
+        first.name, first.duration_ms, second.name
+    );
+    musickit::player_play(1, &[item(1, first), item(2, second)], 0.0, true);
+    std::thread::sleep(Duration::from_secs(5));
+    println!("replace next with: {}", third.name);
+    musickit::player_set_next(&[item(3, third)]);
+    std::thread::sleep(Duration::from_secs(1));
+    println!("seek to 3 seconds before the end");
+    musickit::player_seek(f64::from(first.duration_ms) / 1000.0 - 3.0);
+    std::thread::sleep(Duration::from_secs(6));
+    println!("pause");
+    musickit::player_pause();
+    std::thread::sleep(Duration::from_secs(1));
+    musickit::player_stop();
+    std::thread::sleep(Duration::from_millis(500));
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -94,6 +136,7 @@ fn main() {
                 Err(err) => println!("FAILED: {err}"),
             })
         }
+        ["--play-test"] => cli(play_test),
         ["--sync"] => cli(|| {
             if let Err(err) = sync_cli() {
                 println!("FAILED: {err}");
@@ -104,23 +147,40 @@ fn main() {
 
     // Read the cache and ask MusicKit while the window and GPU come up, so the first frame draws
     // the library.
-    let boot = std::thread::spawn(|| musa::Boot {
+    // MusicKit only plays inside the signed bundle. A bare binary, as `cargo run` and `--snap`
+    // use, moves the queue without sound and saves nothing.
+    let in_bundle = std::env::current_exe()
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+        && !args.iter().any(|arg| arg == "--snap");
+    let boot = std::thread::spawn(move || musa::Boot {
         lib: store::Store::open(&sync::cache_path())
             .and_then(|store| sync::load_library(&store))
             .unwrap_or_default(),
         auth: musickit::auth_status(),
         prefs: musa::prefs::Prefs::load(musa::prefs::Prefs::default_path()),
+        player: if in_bundle {
+            let path = musa::player::Saved::default_path();
+            musa::player::Player::restored(musa::player::Saved::load(&path), path)
+        } else {
+            musa::player::Player::silent()
+        },
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
         auth: musickit::AuthStatus::NotDetermined,
         prefs: musa::prefs::Prefs::in_memory(),
+        player: musa::player::Player::silent(),
     };
     let app = musa::app(
         move || boot.join().unwrap_or_else(|_| fallback()),
         art::Art::default_dir(),
     );
     let handle = app.handle();
-    app.on_ready(move |_| musa::start_sync(handle.clone()))
-        .run();
+    app.on_ready(move |_| {
+        if in_bundle {
+            musa::start_player(handle.clone());
+        }
+        musa::start_sync(handle.clone());
+    })
+    .run();
 }

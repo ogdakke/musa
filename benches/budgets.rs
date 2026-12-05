@@ -138,6 +138,7 @@ fn main() {
             lib,
             auth: AuthStatus::Authorized,
             prefs: musa::prefs::Prefs::in_memory(),
+            player: musa::player::Player::silent(),
         },
         dir,
     )

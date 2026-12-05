@@ -57,6 +57,7 @@ fn runtime(lib: Library) -> Runtime<State> {
             lib,
             auth: AuthStatus::NotDetermined,
             prefs: musa::prefs::Prefs::in_memory(),
+            player: musa::player::Player::silent(),
         },
         dir,
     )
@@ -223,4 +224,127 @@ fn the_grid_fills_the_width_at_any_window_size() {
         );
         assert!(width - used < columns as f32, "{width}: {used} used");
     }
+}
+
+fn double_click(rt: &mut Runtime<State>, key: &str) {
+    rt.click(key);
+    rt.click(key);
+    rt.frame(1.0 / 60.0);
+}
+
+fn playing(rt: &Runtime<State>) -> String {
+    rt.state
+        .player
+        .current()
+        .map(|song| song.name.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn double_clicking_a_song_plays_it_and_queues_the_rest_of_the_list() {
+    let mut rt = runtime(library());
+    rt.click("playlist-p.1");
+    rt.frame(1.0 / 60.0);
+    double_click(&mut rt, "track-1");
+    assert_eq!(playing(&rt), "Song 7");
+    assert!(rt.state.player.playing());
+    assert_eq!(rt.state.player.queue.later.len(), 1, "Song 300 follows");
+    assert_eq!(rt.state.player.queue.source, "Mix");
+    assert!(rt.find("now-playing").is_some());
+    rt.click("next");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(playing(&rt), "Song 300");
+    rt.click("play");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.player.playing(), "the play button pauses");
+}
+
+#[test]
+fn the_queue_panel_lists_and_edits_what_is_coming() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Album("l.3".into()));
+    double_click(&mut rt, "track-0");
+    rt.update(|s, _| {
+        s.play_last(&musa::Target::Track(5));
+        s.play_next(&musa::Target::Track(8));
+    });
+    rt.click("queue-button");
+    rt.frame(1.0 / 60.0);
+    let state = &rt.state;
+    assert_eq!(
+        state.queue_rows(),
+        2 + 3 + 10,
+        "now playing, two queued, nine left on the album, three headings"
+    );
+    assert_eq!(
+        state.queue_row(3),
+        Some(musa::QueueRow::Entry(musa::queue::Section::Next, 0))
+    );
+    assert!(rt.find("queue-current").is_some());
+    // Remove the first hand-queued song, then clear the rest of the album.
+    rt.click("queue-remove-3");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.player.queue.next.len(), 1);
+    rt.click("queue-clear-Later");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.player.queue.later.is_empty());
+    rt.click("next");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        playing(&rt),
+        "Song 35",
+        "what was queued by hand still plays"
+    );
+}
+
+#[test]
+fn space_plays_and_arrows_move_the_selection() {
+    let key = |key| rune::KeyEvent {
+        key,
+        mods: rune::Mods::default(),
+    };
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Album("l.3".into()));
+    rt.key(key(rune::Key::Down));
+    rt.key(key(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(1));
+    rt.key(key(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(playing(&rt), "Song 31");
+    rt.key(key(rune::Key::Text(" ".into())));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.player.playing(), "space pauses");
+}
+
+#[test]
+fn a_new_sort_order_starts_at_the_top() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Albums);
+    for _ in 0..40 {
+        rt.wheel(500.0, 300.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let first = |rt: &Runtime<State>| {
+        format!(
+            "album-{}",
+            rt.state.lib.albums[rt.state.grid[0] as usize].id
+        )
+    };
+    assert!(
+        rt.find("album-sorts").is_some_and(|(_, y)| y > 0.0),
+        "the sort stays in reach"
+    );
+    let above = rt.find(&first(&rt)).is_none_or(|(_, y)| y < 60.0);
+    assert!(above, "scrolled away from the top");
+    rt.click("album-sort-Title");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(first(&rt), "album-l.0");
+    assert!(
+        rt.find("album-l.0").is_some(),
+        "the first album of the new order is on screen"
+    );
 }

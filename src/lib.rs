@@ -5,6 +5,7 @@ pub mod art;
 pub mod library;
 pub mod model;
 pub mod musickit;
+pub mod player;
 pub mod prefs;
 pub mod queue;
 pub mod store;
@@ -15,13 +16,17 @@ pub mod view;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::{App, AppHandle, AppSpec, Chrome, ImageCache, TextEdit, Waker};
+use rune::{
+    App, AppHandle, AppSpec, Chrome, ImageCache, Key, KeyEvent, PointerPress, TextEdit, Tx, Waker,
+};
 
 use art::Art;
 use library::Library;
 use model::Song;
 use musickit::AuthStatus;
+use player::Player;
 use prefs::{AlbumSort, Prefs, Sort, SortKey};
+use queue::Section;
 
 /// Where the app stands with the user's Apple Music account.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +61,31 @@ pub enum Tracks {
     Playlist { id: String, order: Vec<u32> },
 }
 
+/// What a right-click menu acts on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// A row of the track list on screen.
+    Track(usize),
+    /// An album, by id.
+    Album(String),
+}
+
+/// One row of the queue panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QueueRow {
+    Head(QueueHead),
+    Current,
+    Entry(Section, usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueHead {
+    NowPlaying,
+    Next,
+    Later,
+    History,
+}
+
 pub struct State {
     pub account: Account,
     pub lib: Library,
@@ -76,6 +106,13 @@ pub struct State {
     pub page: u64,
     /// The selected row of the track list, if any.
     pub selected: Option<usize>,
+    pub player: Player,
+    /// Whether the queue panel shows.
+    pub queue_open: bool,
+    /// The open right-click menu and where it opened.
+    pub menu: Option<(Target, PointerPress)>,
+    /// Where the scrubber is while it is dragged, in seconds.
+    pub scrub: Option<f32>,
     pub art: Art,
     pub syncing: bool,
     pub sync_error: Option<String>,
@@ -84,7 +121,12 @@ pub struct State {
 
 impl State {
     fn new(boot: Boot, art_dir: PathBuf, handle: AppHandle<State>) -> Self {
-        let Boot { lib, auth, prefs } = boot;
+        let Boot {
+            lib,
+            auth,
+            prefs,
+            player,
+        } = boot;
         let account = match auth {
             AuthStatus::Authorized => Account::Connected,
             status => Account::Disconnected(status),
@@ -102,6 +144,10 @@ impl State {
             rev: 0,
             page: 0,
             selected: None,
+            player,
+            queue_open: false,
+            menu: None,
+            scrub: None,
             art: Art::new(art_dir),
             syncing: false,
             sync_error: None,
@@ -156,12 +202,16 @@ impl State {
         let current = self.sort();
         self.prefs.cycle(&list, key, current);
         self.prefs.save();
+        // A new order starts at the top.
+        self.page += 1;
         self.refresh();
     }
 
     pub fn sort_albums(&mut self, sort: AlbumSort) {
         self.prefs.album_sort = sort;
         self.prefs.save();
+        // A new order starts at the top.
+        self.page += 1;
         self.refresh();
     }
 
@@ -242,6 +292,142 @@ impl State {
         }
     }
 
+    /// The songs a menu or a double-click acts on.
+    fn songs_of(&self, target: &Target) -> Vec<Song> {
+        match target {
+            Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
+            Target::Album(id) => self
+                .lib
+                .album_songs(id)
+                .iter()
+                .filter_map(|&i| self.lib.songs.get(i as usize))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Plays row `i` of the track list and lines up the rows after it, up to the queue's cap.
+    pub fn play_track(&mut self, i: usize) {
+        let count = self.track_count();
+        if i >= count {
+            return;
+        }
+        // A short list goes in whole, so shuffle and Repeat All cover all of it.
+        let (from, start) = if count <= queue::LIST_CAP {
+            (0, i)
+        } else {
+            (i, 0)
+        };
+        let songs: Vec<Song> = (from..count.min(from + queue::LIST_CAP))
+            .filter_map(|n| self.track(n))
+            .cloned()
+            .collect();
+        let source = match &self.nav {
+            _ if self.query().is_some() => "Search".to_owned(),
+            Nav::Album(id) => self
+                .lib
+                .album(id)
+                .map(|album| album.name.clone())
+                .unwrap_or_default(),
+            Nav::Playlist(id) => self
+                .lib
+                .playlist(id)
+                .map(|list| list.name.clone())
+                .unwrap_or_default(),
+            _ => view::page_title(self),
+        };
+        self.player.play_list(songs, start, source);
+    }
+
+    /// Plays what a menu was opened on.
+    pub fn play(&mut self, target: &Target) {
+        match target {
+            Target::Track(i) => self.play_track(*i),
+            Target::Album(id) => {
+                let name = self
+                    .lib
+                    .album(id)
+                    .map(|album| album.name.clone())
+                    .unwrap_or_default();
+                self.player.play_list(self.songs_of(target), 0, name);
+            }
+        }
+    }
+
+    pub fn play_next(&mut self, target: &Target) {
+        self.player.play_next(self.songs_of(target));
+    }
+
+    pub fn play_last(&mut self, target: &Target) {
+        self.player.play_last(self.songs_of(target));
+    }
+
+    /// Space: play or pause, or start the list on screen when nothing is queued.
+    pub fn play_pause(&mut self) {
+        if self.player.queue.current.is_some() {
+            self.player.toggle();
+        } else if self.track_count() > 0 {
+            self.play_track(self.selected.unwrap_or(0));
+        }
+    }
+
+    /// How many rows the queue panel has.
+    pub fn queue_rows(&self) -> usize {
+        let queue = &self.player.queue;
+        let section = |len: usize| if len == 0 { 0 } else { len + 1 };
+        section(usize::from(queue.current.is_some()))
+            + section(queue.next.len())
+            + section(queue.later.len())
+            + section(queue.history.len())
+    }
+
+    /// Row `i` of the queue panel: now playing, what the user queued, the rest of the list,
+    /// then history with the latest first.
+    pub fn queue_row(&self, mut i: usize) -> Option<QueueRow> {
+        let queue = &self.player.queue;
+        let sections = [
+            (QueueHead::NowPlaying, usize::from(queue.current.is_some())),
+            (QueueHead::Next, queue.next.len()),
+            (QueueHead::Later, queue.later.len()),
+            (QueueHead::History, queue.history.len()),
+        ];
+        for (head, len) in sections {
+            if len == 0 {
+                continue;
+            }
+            if i == 0 {
+                return Some(QueueRow::Head(head));
+            }
+            i -= 1;
+            if i < len {
+                return Some(match head {
+                    QueueHead::NowPlaying => QueueRow::Current,
+                    QueueHead::Next => QueueRow::Entry(Section::Next, i),
+                    QueueHead::Later => QueueRow::Entry(Section::Later, i),
+                    QueueHead::History => QueueRow::Entry(Section::History, len - 1 - i),
+                });
+            }
+            i -= len;
+        }
+        None
+    }
+
+    /// Moves the selection in the track list by `by` rows and keeps it on screen.
+    fn select_by(&mut self, by: isize, tx: &mut Tx) {
+        let count = self.track_count();
+        if count == 0 {
+            return;
+        }
+        let row = match self.selected {
+            Some(i) => i.saturating_add_signed(by).min(count - 1),
+            None if by > 0 => 0,
+            None => count - 1,
+        };
+        self.selected = Some(row);
+        tx.instant();
+        tx.scroll_into_view(format!("track-{row}"));
+    }
+
     /// Swaps in a freshly loaded library, keeping the user where they are.
     pub fn set_library(&mut self, lib: Library) {
         self.lib = lib;
@@ -307,11 +493,57 @@ const SCENES: &[Scene] = &[
             s.go(Nav::Album(id));
         }
     }),
+    ("playing", |s| {
+        s.go(Nav::Songs);
+        s.play_track(2);
+        s.play_last(&Target::Track(7));
+        s.play_last(&Target::Track(9));
+        s.player.next();
+        s.queue_open = true;
+    }),
     ("search", |s| {
         s.search = TextEdit::new("love");
         s.refresh();
     }),
 ];
+
+/// Keys nothing else took: a text field keeps its own.
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match &event.key {
+        Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
+        Key::Command('f') => tx.focus("search", false),
+        Key::Escape => {
+            if s.menu.take().is_none() {
+                let searching = s.query().is_some();
+                s.search = TextEdit::new("");
+                s.filter = TextEdit::new("");
+                if searching {
+                    s.page += 1;
+                }
+                s.refresh();
+                tx.blur();
+            }
+        }
+        Key::Down => s.select_by(1, tx),
+        Key::Up => s.select_by(-1, tx),
+        Key::Enter => match s.selected {
+            Some(row) => s.play_track(row),
+            None => return false,
+        },
+        _ => return false,
+    }
+    tx.instant();
+    true
+}
+
+/// Starts taking the player's reports. Call once, when the app is up.
+pub fn start_player(handle: AppHandle<State>) {
+    musickit::player_start(move |event| {
+        handle.update(move |s, _| {
+            s.player.on_event(&event);
+        });
+    });
+}
 
 /// What the app needs before its first frame. Gathered off the main thread: reading the cache
 /// and asking MusicKit both take tens of milliseconds.
@@ -319,6 +551,7 @@ pub struct Boot {
     pub lib: Library,
     pub auth: AuthStatus,
     pub prefs: Prefs,
+    pub player: Player,
 }
 
 /// The app, drawing `boot()`'s library. `boot` runs once, before the first frame.
@@ -327,6 +560,7 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
         // The system font, as the design system asks: SF Pro on the Mac. Never bundled.
         families: (".AppleSystemUIFont, .SF NS, Helvetica Neue", "ui-monospace"),
         setup: Some(setup),
+        on_key: Some(on_key),
         scenes: SCENES,
         min_size: Some((720.0, 480.0)),
         ..AppSpec::new("Musa", (1180.0, 760.0), || unreachable!(), view::view)
