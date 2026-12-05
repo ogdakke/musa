@@ -139,6 +139,10 @@ pub mod radius {
 pub mod size {
     pub const SIDEBAR: f32 = 220.0;
     pub const SIDEBAR_ROW: f32 = 28.0;
+    /// The + beside the Playlists heading, and its glyph. Not in the design system: the user
+    /// asked for it.
+    pub const SIDEBAR_HEAD_BUTTON: f32 = 20.0;
+    pub const SIDEBAR_HEAD_GLYPH: f32 = 14.0;
     pub const CONTROL: f32 = 28.0;
     pub const ROW: f32 = 44.0;
     pub const ROW_COMPACT: f32 = 32.0;
@@ -237,6 +241,7 @@ pub mod icons {
     outline!(FORWARD, "M6 3l5 5-5 5");
     outline!(QUEUE, "M2 4h12M2 8h12M2 12h8");
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
+    outline!(PLUS, "M8 3v10M3 8h10");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");
     outline!(
         PLAYLIST,

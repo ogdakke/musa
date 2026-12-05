@@ -45,6 +45,8 @@ fn library() -> Library {
             albums,
             playlists,
             artists: Vec::new(),
+            in_added_order: true,
+            seen: Vec::new(),
         },
         tracks,
     )
@@ -184,8 +186,8 @@ fn a_column_heading_sorts_and_the_sort_is_remembered() {
     };
     assert_eq!(
         first(&rt),
-        "Song 270",
-        "newest album first, in track order, until a column is chosen"
+        "Song 0",
+        "newest addition first, in Apple's order, until a column is chosen"
     );
     rt.click("sort-Title");
     rt.frame(1.0 / 60.0);
@@ -457,7 +459,6 @@ fn the_song_menu_is_native_and_keeps_its_shape() {
             "Play Next",
             "Add to Queue",
             "Add to Library",
-            "Add to Playlist…",
             "Favorite",
             "Go to Album",
             "Go to Artist",
@@ -466,8 +467,19 @@ fn the_song_menu_is_native_and_keeps_its_shape() {
     );
     let menu = rt.popup_menu().unwrap();
     assert!(
+        menu.entries().iter().any(|entry| matches!(
+            entry,
+            rune::PopupEntry::Submenu { title, enabled: true, .. } if title == "Add to Playlist"
+        )),
+        "Add to Playlist opens a submenu"
+    );
+    assert!(
         !menu.find("add").unwrap().is_enabled(),
-        "not built yet: disabled, not hidden"
+        "in the library already: disabled, not hidden"
+    );
+    assert!(
+        !menu.find("remove").unwrap().is_enabled(),
+        "Apple's API can't remove: disabled, not hidden"
     );
     let song = rt.state.track(2).unwrap().name.clone();
     pick(&mut rt, "last");
@@ -1138,4 +1150,193 @@ fn a_real_trackpad_swipe_over_a_scrolling_page_goes_back() {
         &[(0.5, -3.0), (1.0, -20.0), (0.0, -20.0)],
     );
     assert_eq!(rt.state.nav, Nav::Songs);
+}
+
+/// Every item of the open menu, its submenus' too, as (id, title, enabled).
+fn menu_items(rt: &Runtime<State>) -> Vec<(String, String, bool)> {
+    fn walk(menu: &rune::PopupMenu, out: &mut Vec<(String, String, bool)>) {
+        for entry in menu.entries() {
+            match entry {
+                rune::PopupEntry::Item(item) => out.push((
+                    item.id().to_owned(),
+                    item.title().to_owned(),
+                    item.is_enabled(),
+                )),
+                rune::PopupEntry::Submenu { menu, .. } => walk(menu, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(rt.popup_menu().expect("a menu is open"), &mut out);
+    out
+}
+
+fn editable(rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.lib.playlists[0].can_edit = true);
+    rt.frame(1.0 / 60.0);
+}
+
+fn track_menu(rt: &mut Runtime<State>, row: usize) {
+    rt.update(move |s, tx| musa::menus::open(s, musa::Target::Track(row), (600.0, 300.0), tx));
+    rt.frame(1.0 / 60.0);
+}
+
+fn mix(rt: &Runtime<State>) -> Vec<String> {
+    rt.state.lib.playlist_tracks["p.1"]
+        .iter()
+        .map(|song| song.name.clone())
+        .collect()
+}
+
+#[test]
+fn add_to_playlist_lists_the_users_playlists_and_adds_once() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    track_menu(&mut rt, 0);
+    let items = menu_items(&rt);
+    assert!(
+        !items.iter().any(|(id, ..)| id == "to:p.1"),
+        "a playlist the user can't edit isn't offered"
+    );
+    rt.resolve_popup(None).unwrap();
+    editable(&mut rt);
+    track_menu(&mut rt, 0);
+    let items = menu_items(&rt);
+    assert!(
+        items
+            .iter()
+            .any(|(id, title, _)| id == "new-playlist" && title == "New Playlist…")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|(id, title, _)| id == "to:p.1" && title == "Mix")
+    );
+    let first = rt.state.track(0).unwrap().name.clone();
+    pick(&mut rt, "to:p.1");
+    assert_eq!(mix(&rt).len(), 4);
+    assert_eq!(mix(&rt)[3], first);
+    track_menu(&mut rt, 0);
+    pick(&mut rt, "to:p.1");
+    assert_eq!(
+        mix(&rt).len(),
+        4,
+        "a song the playlist has isn't added again"
+    );
+}
+
+#[test]
+fn a_new_playlist_is_named_in_the_sidebar_then_opens() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let first = rt.state.track(0).unwrap().name.clone();
+    track_menu(&mut rt, 0);
+    pick(&mut rt, "new-playlist");
+    assert!(rt.find("new-playlist").is_some(), "the name field shows");
+    rt.update(|s, _| s.naming.as_mut().unwrap().name = rune::TextEdit::new("Road Trip"));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.naming.is_none());
+    let names: Vec<&str> = rt
+        .state
+        .lib
+        .playlists
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["Mix", "Road Trip"], "in name order");
+    let made = rt.state.lib.playlists[1].id.clone();
+    assert_eq!(rt.state.nav, Nav::Playlist(made.clone()), "it opens");
+    assert_eq!(rt.state.side_selected(), Some(format!("playlist-{made}")));
+    let tracks: Vec<&str> = rt.state.lib.playlist_tracks[&made]
+        .iter()
+        .map(|song| song.name.as_str())
+        .collect();
+    assert_eq!(tracks, [first.as_str()]);
+}
+
+#[test]
+fn command_n_names_an_empty_playlist_and_escape_drops_it() {
+    let mut rt = runtime(library());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('n'),
+        mods: rune::Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("new-playlist").is_some());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.naming.is_none());
+    assert!(rt.find("new-playlist").is_none());
+    assert_eq!(rt.state.lib.playlists.len(), 1, "nothing was made");
+    // The + beside the Playlists heading does what ⌘N does.
+    rt.click("new-playlist-button");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("new-playlist").is_some());
+    assert!(rt.state.naming.as_ref().unwrap().songs.is_empty());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    // Left blank, it takes Music's name.
+    rt.update(|s, tx| s.start_new_playlist(Vec::new(), tx));
+    rt.update(|s, _| s.naming.as_mut().unwrap().name = rune::TextEdit::new("  "));
+    rt.update(|s, _| s.create_playlist());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .lib
+            .playlists
+            .iter()
+            .any(|p| p.name == "Untitled Playlist")
+    );
+}
+
+#[test]
+fn favorite_puts_a_song_in_favorite_songs_and_undo_takes_it_out() {
+    let mut rt = runtime(library());
+    rt.update(|s, _| {
+        s.lib.playlists.insert(
+            0,
+            musa::model::Playlist {
+                id: "p.fav".into(),
+                name: "Favorite Songs".into(),
+                ..Default::default()
+            },
+        );
+        s.lib.playlist_tracks.insert("p.fav".into(), Vec::new());
+    });
+    go(&mut rt, Nav::Songs);
+    track_menu(&mut rt, 2);
+    let items = menu_items(&rt);
+    assert!(
+        items
+            .iter()
+            .any(|(id, title, on)| id == "favorite" && title == "Favorite" && *on)
+    );
+    assert!(
+        items.iter().any(|(id, _, on)| id == "add" && !on),
+        "a library song is in the library already"
+    );
+    assert!(items.iter().any(|(id, _, on)| id == "remove" && !on));
+    pick(&mut rt, "favorite");
+    let song = rt.state.track(2).unwrap().clone();
+    assert!(rt.state.is_favorite(&song));
+    track_menu(&mut rt, 2);
+    assert!(
+        menu_items(&rt)
+            .iter()
+            .any(|(id, title, _)| id == "unfavorite" && title == "Undo Favorite")
+    );
+    pick(&mut rt, "unfavorite");
+    assert!(!rt.state.is_favorite(&song));
 }

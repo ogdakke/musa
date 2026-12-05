@@ -17,6 +17,7 @@ pub mod store;
 pub mod sync;
 pub mod theme;
 pub mod view;
+pub mod writes;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -183,6 +184,12 @@ pub struct State {
     pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
     /// Where the next page to mount should scroll to: a place Back or Forward returned to.
     pub restore_scroll: Option<f32>,
+    /// A new playlist being named in the sidebar.
+    pub naming: Option<writes::Naming>,
+    /// How many playlists were made this run, for the IDs they show under until Apple's arrive.
+    made: u32,
+    /// Catalogue items on their way into the library, so a second click doesn't add them again.
+    adding: Vec<Vec<String>>,
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
@@ -278,6 +285,9 @@ impl State {
             forward: Vec::new(),
             scroll_y: Default::default(),
             restore_scroll: None,
+            naming: None,
+            made: 0,
+            adding: Vec::new(),
             swipe: (0.0, 0.0, false),
             swipe_coasts: false,
             swipe_done: None,
@@ -1527,6 +1537,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
         Key::Command('f') => tx.focus("search", false),
+        Key::Command('n') => s.start_new_playlist(Vec::new(), tx),
         Key::Command('[') => s.go_back(),
         Key::Command(']') => s.go_forward(),
         Key::Escape => {
@@ -1554,7 +1565,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The client catalogue searches share, so tokens and the storefront are fetched once.
-fn catalog_client() -> &'static api::Client {
+pub(crate) fn catalog_client() -> &'static api::Client {
     static CLIENT: std::sync::OnceLock<api::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(api::Client::new)
 }

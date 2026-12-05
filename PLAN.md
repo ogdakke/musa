@@ -63,13 +63,20 @@ Not built yet from the design system:
 - SF Symbols in the window. Rune draws the design system's own glyphs. Menus are native and
   do use SF Symbols.
 - The hairline under a hovered row. The row's own hairline goes, the next row's stays.
-- Add to Library, Add to Playlist, Favorite and Remove from Library. They are in the menu,
-  disabled, as the Menu spec asks for actions that don't work yet.
+- Remove from Library. It is in the menu, disabled, as the Menu spec asks for actions that
+  can't be done: Apple's public API can't remove anything.
+- Favorite on an album or a playlist. Apple's API rates them but doesn't say which are
+  favourites, so the item is disabled there. On a song it reads the Favourite Songs playlist.
+- Add to Playlist is a submenu, as in Music, so its title has no ellipsis. New Playlist… in it
+  and ⌘N name the playlist in a field in the sidebar first, since Apple can't rename it later.
+  A song the playlist already has isn't added again; Music asks.
 
 Where the app differs because the user asked:
 
 - Hover is instant both ways on list rows. The design system fades it out.
 - The menu says Add to Queue where the design system says Play Last.
+- A + beside the Playlists heading makes a new playlist. The Sidebar spec keeps actions in
+  menus.
 - Songs and playlists open newest first, and the sort button and the filter sit above every
   list. Song lists can sort by Artist and by Date Added from the headings.
 - Search also lists songs from the Apple Music catalogue under the library's results.
@@ -268,7 +275,9 @@ scripts/bundle   builds and signs target/Musa.app
    right-click menus, Space, arrows and Return. Songs follow each other without a gap. Not
    checked yet: media keys and the system Now Playing panel, which MusicKit should handle.
 3. **Catalog.** Catalog search, artist and album pages, recommendations, recently played.
-4. **Writes.** Add to library, favorites, ratings, create playlists and add tracks.
+4. **Writes.** Done: add to library, favourites for songs, create playlists and add tracks.
+   Each shows at once and is sent to Apple on a task thread; a refusal takes it back and says
+   so in an alert. Not done: favourites for albums and playlists.
 5. **Release.** Icon, hardened runtime, Developer ID signing, notarization, updates.
 
 ## Licence constraints

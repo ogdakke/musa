@@ -30,6 +30,9 @@ pub fn fetch_library(client: &Client) -> Result<Snapshot, Error> {
             albums: albums.join().expect("albums fetch panicked")?,
             playlists: playlists.join().expect("playlists fetch panicked")?,
             artists: artists.join().expect("artists fetch panicked")?,
+            // Apple lists them newest addition first.
+            in_added_order: true,
+            seen: Vec::new(),
         })
     })
 }
