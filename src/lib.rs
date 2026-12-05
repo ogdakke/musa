@@ -357,7 +357,8 @@ impl State {
         self.rev += 1;
     }
 
-    /// Writes what the next launch reopens: the page on screen and how far it is scrolled.
+    /// Writes what the next launch reopens: the page on screen, how far it is scrolled, and
+    /// where the window is.
     /// Runs as the app quits, so it writes before returning.
     pub fn save_on_quit(&mut self) {
         // A search scrolls its results, not the page under it.
@@ -1658,7 +1659,14 @@ pub fn app(boot: impl FnOnce() -> Boot + 'static, art_dir: PathBuf) -> App<State
     let app = App::new(spec)
         .chrome(chrome)
         .compositor(glass::Glass::default())
-        .on_quit(|s, _| s.save_on_quit());
+        .on_quit(|s, _| s.save_on_quit())
+        // Kept in memory as the window moves; `save_on_quit` writes it. No redraw.
+        .on_placement(|s, placement, _| {
+            if let Some(frame) = prefs::Frame::of(&placement) {
+                s.prefs.window = Some(frame);
+            }
+            false
+        });
     let handle = app.handle();
     app.init(move || State::new(boot(), art_dir, handle))
 }

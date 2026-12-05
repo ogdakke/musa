@@ -392,6 +392,12 @@ fn main() {
     let in_bundle = std::env::current_exe()
         .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
         && !snap;
+    // Read here, not on the boot thread: the window's frame is needed before the window opens.
+    // A few hundred bytes of JSON.
+    let prefs = musa::prefs::Prefs::load(musa::prefs::Prefs::default_path());
+    let prefs = if snap { prefs.detached() } else { prefs };
+    let frame = prefs.window;
+    rune::marks::mark("musa.prefs");
     let boot = std::thread::spawn(move || {
         let lib = store::Store::open(&sync::cache_path())
             .and_then(|store| sync::load_library(&store))
@@ -399,8 +405,6 @@ fn main() {
         rune::marks::mark("musa.boot.library");
         let auth = musickit::auth_status();
         rune::marks::mark("musa.boot.auth");
-        let prefs = musa::prefs::Prefs::load(musa::prefs::Prefs::default_path());
-        let prefs = if snap { prefs.detached() } else { prefs };
         let player = if in_bundle {
             let path = musa::player::Saved::default_path();
             musa::player::Player::restored(musa::player::Saved::load(&path), path)
@@ -431,7 +435,7 @@ fn main() {
         albums: musa::albums::Albums::default(),
         artists: musa::artists::Artists::default(),
     };
-    let app = musa::app(
+    let mut app = musa::app(
         move || {
             rune::marks::mark("musa.init.join");
             let boot = boot.join().unwrap_or_else(|_| fallback());
@@ -440,9 +444,22 @@ fn main() {
         },
         art::Art::default_dir(),
     );
+    if let Some(frame) = frame {
+        app = app.window_placement(frame.placement());
+    }
     rune::marks::mark("musa.app");
     let handle = app.handle();
-    app.on_ready(move |_| {
+    app.on_ready(move |window| {
+        // The screen the window was on last time has gone: open where a new window would.
+        if let Some(frame) = frame {
+            let screens: Vec<_> = rune::displays()
+                .iter()
+                .map(|display| (display.position, display.size))
+                .collect();
+            if !frame.screen_still_there(&screens) {
+                window.center();
+            }
+        }
         rune::marks::mark("musa.ready");
         launch_trace(started);
         if in_bundle {
