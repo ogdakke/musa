@@ -2663,7 +2663,17 @@ fn queue_panel(s: &State, look: Look) -> El {
             .items(items)
             .state(&s.sortable, |s: &mut State| &mut s.sortable)
             .on_move(|s: &mut State, moved| {
-                s.player.queue.reorder(moved.from_index, moved.to_index);
+                // By tag: the list may have moved since the drag began, as when the song
+                // that was first in it started playing.
+                let queue = &mut s.player.queue;
+                let from = moved
+                    .item_id
+                    .parse()
+                    .ok()
+                    .and_then(|tag| queue.find(Section::Next, tag));
+                let Some(from) = from else { return };
+                let to = moved.to_index.min(queue.next.len().saturating_sub(1));
+                queue.reorder(from, to);
                 s.player.sync();
             })
             .build(look.k);

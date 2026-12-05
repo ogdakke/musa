@@ -730,8 +730,8 @@ fn search_finds_artists_albums_and_playlists_by_name() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.found.albums.len(),
-        14,
-        "Album 4, 14, 24, 34 and 40 to 49"
+        musa::FOUND_CAP,
+        "14 albums match, the shelf holds the first 12"
     );
     assert!(rt.find("found-Albums").is_some());
     assert!(

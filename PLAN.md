@@ -73,6 +73,8 @@ Where the app differs because the user asked:
 - Songs and playlists open newest first, and the sort button and the filter sit above every
   list. Song lists can sort by Artist and by Date Added from the headings.
 - Search also lists songs from the Apple Music catalogue under the library's results.
+- Search shows shelves of the library's artists, albums and playlists whose names match,
+  twelve at most each, above the songs, as Apple Music's search does.
 - A selected row is red while the list is the last thing used and grey after, which stands
   in for keyboard focus.
 - The player is a liquid glass capsule floating over the bottom of the content, drawn by

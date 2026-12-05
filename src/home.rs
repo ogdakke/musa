@@ -93,8 +93,9 @@ impl Home {
     }
 }
 
-/// Today's shelves, with the tracks of everything on them. Tracks `old` already has are kept,
-/// so a second sync fetches only what is new. An item whose tracks can't be fetched stays on
+/// Today's shelves, with the tracks of everything on them. An album's tracks that `old`
+/// already has are kept, so a second sync fetches only what is new. A playlist's are fetched
+/// every time: Apple changes its playlists, some daily. The old list stands in if that fails. An item whose tracks can't be fetched stays on
 /// its shelf with none, and is tried again next time.
 pub fn refresh(client: &api::Client, old: Home) -> Result<Home, api::Error> {
     let shelves = client.recommendations()?;
@@ -106,10 +107,13 @@ pub fn refresh(client: &api::Client, old: Home) -> Result<Home, api::Error> {
             continue;
         }
         match old_tracks
-            .remove(&item.id)
-            .filter(|songs| !songs.is_empty())
+            .get(&item.id)
+            .filter(|songs| !songs.is_empty() && item.kind == Kind::Album)
         {
-            Some(songs) => drop(tracks.insert(item.id.clone(), songs)),
+            Some(_) => {
+                let songs = old_tracks.remove(&item.id).unwrap_or_default();
+                tracks.insert(item.id.clone(), songs);
+            }
             None => missing.push(item),
         }
     }
@@ -126,6 +130,14 @@ pub fn refresh(client: &api::Client, old: Home) -> Result<Home, api::Error> {
                 .collect()
         });
         tracks.extend(fetched);
+    }
+    // What couldn't be fetched keeps the list it had.
+    for item in missing {
+        if !tracks.contains_key(&item.id)
+            && let Some(songs) = old_tracks.remove(&item.id)
+        {
+            tracks.insert(item.id.clone(), songs);
+        }
     }
     Ok(Home { shelves, tracks })
 }

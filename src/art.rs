@@ -3,10 +3,13 @@
 //! exactly what the view mounts gets loaded.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a cover that failed to download waits before it is asked for again.
+const RETRY: Duration = Duration::from_secs(30);
 
 use rune::{Image, ImageCache};
 
@@ -155,8 +158,9 @@ pub struct Art {
     cache: Option<ImageCache>,
     dir: PathBuf,
     images: HashMap<Key, Entry>,
-    /// Requested and not landed yet, or failed. Either way, don't ask again.
-    asked: RefCell<HashSet<Key>>,
+    /// Requested and not landed yet (`None`), or failed at a moment (`Some`). A failed image
+    /// is asked for again after `RETRY`, so covers come back once the network does.
+    asked: RefCell<HashMap<Key, Option<Instant>>>,
     bytes: usize,
     tick: Cell<u64>,
     queue: Arc<Queue>,
@@ -171,7 +175,7 @@ impl Art {
             cache: None,
             dir,
             images: HashMap::new(),
-            asked: RefCell::new(HashSet::new()),
+            asked: RefCell::new(HashMap::new()),
             bytes: 0,
             tick: Cell::new(0),
             queue: Arc::new(Queue {
@@ -239,8 +243,20 @@ impl Art {
             return;
         }
         let key = key(url, size);
-        if self.images.contains_key(&key) || !self.asked.borrow_mut().insert(key) {
+        if self.images.contains_key(&key) {
             return;
+        }
+        {
+            let mut asked = self.asked.borrow_mut();
+            let waiting = match asked.get(&key) {
+                Some(None) => true,
+                Some(Some(failed)) => failed.elapsed() < RETRY,
+                None => false,
+            };
+            if waiting {
+                return;
+            }
+            asked.insert(key, None);
         }
         let file = |px: u32| self.dir.join(format!("{:016x}-{px}", key.0));
         let job = match size.blur() {
@@ -276,6 +292,7 @@ impl Art {
     /// A worker finished `key`. On the UI thread: hands the file to the decoder.
     pub fn land(&mut self, key: Key, path: Option<PathBuf>, downloaded: bool) {
         let (Some(path), Some(cache)) = (path, &self.cache) else {
+            self.asked.borrow_mut().insert(key, Some(Instant::now()));
             return;
         };
         self.asked.borrow_mut().remove(&key);

@@ -126,7 +126,7 @@ pub enum QueueHead {
 }
 
 /// The most artists, albums or playlists a search shows. Each is a shelf that scrolls sideways.
-pub const FOUND_CAP: usize = 24;
+pub const FOUND_CAP: usize = 12;
 
 /// Library artists, albums and playlists that match the search.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -165,6 +165,8 @@ pub struct State {
     pub album_tracks: Vec<Song>,
     /// Albums asked of Apple Music this run, so none is asked twice.
     album_asked: std::collections::HashSet<String>,
+    /// A catalogue album or playlist being fetched so it can play.
+    fetching: Option<String>,
     /// Where Back and Forward lead.
     pub back: Vec<Place>,
     pub forward: Vec<Place>,
@@ -255,6 +257,7 @@ impl State {
             artist_asked: Default::default(),
             album_tracks: Vec::new(),
             album_asked: Default::default(),
+            fetching: None,
             back: Vec::new(),
             forward: Vec::new(),
             swipe: (0.0, 0.0, false),
@@ -454,6 +457,7 @@ impl State {
     /// Asks Apple Music for the whole album on screen, unless it is here already. The page
     /// shows the library's songs until the rest arrives.
     fn want_album(&mut self) {
+        self.want_playlist();
         let id = match &self.nav {
             Nav::Album(id) => id.clone(),
             // A catalogue album opened from an artist page: its header is known, its tracks
@@ -497,6 +501,31 @@ impl State {
         });
     }
 
+    /// Asks Apple Music for the tracks of a Home playlist on screen whose tracks the last sync
+    /// didn't get, once a run.
+    fn want_playlist(&mut self) {
+        let Nav::Remote(id) = &self.nav else { return };
+        let empty = self.remote_tracks(id).is_empty()
+            && self
+                .remote_item(id)
+                .is_some_and(|item| item.kind == home::Kind::Playlist);
+        if !empty || !self.online || !self.album_asked.insert(id.clone()) {
+            return;
+        }
+        let (id, handle) = (id.clone(), self.handle.clone());
+        let _ = rune::task::spawn("playlist", move || {
+            let Ok(tracks) = catalog_client().catalog_tracks(home::Kind::Playlist, &id) else {
+                return;
+            };
+            handle.update(move |s, _| {
+                s.home.tracks.insert(id.clone(), tracks);
+                if s.nav == Nav::Remote(id) {
+                    s.refresh();
+                }
+            });
+        });
+    }
+
     /// The artist page on screen, once Apple Music's is here.
     pub fn artist_page(&self) -> Option<&artists::Page> {
         match (self.query(), &self.nav) {
@@ -516,9 +545,9 @@ impl State {
             for item in &items {
                 self.albums.stub(item);
             }
-            return;
         }
-        if !self.online || self.artists.knows(&name) || !self.artist_asked.insert(name.clone()) {
+        // A page a day old still shows, and is fetched again behind it.
+        if !self.online || self.artists.fresh(&name) || !self.artist_asked.insert(name.clone()) {
             return;
         }
         let library_id = self
@@ -600,21 +629,45 @@ impl State {
 
     /// Fetches a catalogue album whose tracks aren't here yet, then plays it.
     fn fetch_and_play(&mut self, id: String) {
-        if !self.online {
+        // One fetch at a time for the same list: clicking Play again while it is on its way
+        // doesn't start it twice.
+        if !self.online || self.fetching.as_deref() == Some(id.as_str()) {
             return;
         }
+        let kind = self
+            .remote_item(&id)
+            .map_or(home::Kind::Album, |item| item.kind);
+        self.fetching = Some(id.clone());
+        // What plays now. If the user starts something else meanwhile, that wins.
+        let playing = self.player.queue.current.as_ref().map(|entry| entry.tag);
         let handle = self.handle.clone();
         let _ = rune::task::spawn("album", move || {
-            let Ok(full) = catalog_client().full_album(&id) else {
-                return;
+            let client = catalog_client();
+            let fetched = match kind {
+                home::Kind::Album => client.full_album(&id).map(|full| {
+                    albums::store(
+                        &albums::Albums::default_path(),
+                        &[(id.clone(), full.clone())],
+                    );
+                    (Some(full), Vec::new())
+                }),
+                // A playlist from Home: its tracks, from the playlist and not the albums.
+                home::Kind::Playlist => client
+                    .catalog_tracks(home::Kind::Playlist, &id)
+                    .map(|tracks| (None, tracks)),
             };
-            albums::store(
-                &albums::Albums::default_path(),
-                &[(id.clone(), full.clone())],
-            );
             handle.update(move |s, _| {
-                s.albums.insert(&id, full);
-                if !s.remote_tracks(&id).is_empty() {
+                if s.fetching.as_deref() == Some(id.as_str()) {
+                    s.fetching = None;
+                }
+                let Ok((full, tracks)) = fetched else { return };
+                match full {
+                    Some(full) => s.albums.insert(&id, full),
+                    None if !tracks.is_empty() => drop(s.home.tracks.insert(id.clone(), tracks)),
+                    None => {}
+                }
+                let still = s.player.queue.current.as_ref().map(|entry| entry.tag) == playing;
+                if still && !s.remote_tracks(&id).is_empty() {
                     s.play(&Target::Remote(id));
                 }
             });
@@ -672,6 +725,7 @@ impl State {
         }
         let seq = self.search_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let (latest, handle) = (self.search_seq.clone(), self.handle.clone());
+        let asked_from = self.place();
         let _ = rune::task::spawn("album", move || {
             let client = catalog_client();
             let Some(id) = album.or_else(|| client.album_of_song(&song).ok().flatten()) else {
@@ -686,8 +740,12 @@ impl State {
             );
             handle.update(move |s, _| {
                 s.albums.insert(&id, full);
-                // Only if the user hasn't searched or asked for another album since.
-                if latest.load(Ordering::Relaxed) == seq && s.remote_item(&id).is_some() {
+                // Only if the user hasn't searched, asked for another album or gone anywhere
+                // else since.
+                if latest.load(Ordering::Relaxed) == seq
+                    && s.place() == asked_from
+                    && s.remote_item(&id).is_some()
+                {
                     s.go(Nav::Remote(id));
                 }
             });
