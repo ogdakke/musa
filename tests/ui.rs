@@ -690,3 +690,29 @@ fn an_album_page_lists_the_whole_album() {
     rt.update(|s, _| s.play_track(1));
     assert!(playing(&rt).starts_with("Not in the library") || rt.state.track_count() > 3);
 }
+
+#[test]
+fn the_last_row_scrolls_clear_of_the_player() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let last = rt.state.track_count() - 1;
+    rt.update(move |s, tx| {
+        s.selected = Some(last);
+        tx.scroll_into_view(format!("track-{last}"));
+    });
+    for _ in 0..5 {
+        rt.wheel(600.0, 300.0, -100_000.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (_, row_y) = rt
+        .find(&format!("track-{last}"))
+        .expect("the last row is mounted");
+    let (_, player_y) = rt.find("transport").unwrap();
+    assert!(
+        row_y + 44.0 <= player_y,
+        "row at {row_y}, player at {player_y}"
+    );
+}

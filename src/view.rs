@@ -202,8 +202,6 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         .min_h(0.0)
         // The page starts under the bar.
         .pt(BAR_H - space::S4)
-        // Room to scroll the last row clear of the player.
-        .pb(space::S6 + PLAYER_H + PLAYER_GAP)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -211,6 +209,8 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
             follow.set((at.offset[1] / 24.0).clamp(0.0, 1.0));
         })
         .child(body)
+        // Room to scroll the last row clear of the player.
+        .child(el().w_full().h(space::S6 + PLAYER_H + PLAYER_GAP))
         .scroll_bar(look.k);
     let glass = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -1156,14 +1156,10 @@ fn track_page(s: &State, look: Look) -> El {
         .virtual_rows_version(s.rev);
     // The list runs wider than the text around it, so a row's highlight has room.
     let inset = space::S8 - space::S2;
-    let mut body = col().w_full().child(head).child(
-        col()
-            .w_full()
-            .px(inset)
-            // The headings stop under the top bar, so a sort is always one click away.
-            .child(song_head(s, t).fill(t.bg_window).sticky_top(BAR_H))
-            .child(rows),
-    );
+    let mut body = col()
+        .w_full()
+        .child(head)
+        .child(col().w_full().px(inset).child(song_head(s, t)).child(rows));
     if s.query().is_some() && !s.catalog.is_empty() {
         body = body.child(catalog_section(s, t));
     }
@@ -1300,7 +1296,7 @@ fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon) -> El 
         .center()
         .fill(t.overlay_scrim)
         .hover_fill(t.accent_fill)
-        .hover_alone()
+        // No `hover_alone` here: it rests the tile's group, which hides this very button.
         .press_scale(0.92)
         .press_on_down()
         .group_opacity(0.0, 1.0)
