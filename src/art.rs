@@ -1,0 +1,329 @@
+//! Artwork: downloaded once to a disk cache, decoded at the size it is drawn, and kept in memory
+//! up to a byte budget. Views ask with `get`, which never blocks. A miss queues the load, so
+//! exactly what the view mounts gets loaded.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+
+use rune::{Image, ImageCache};
+
+use crate::model::artwork_url;
+
+/// Decoded artwork kept in memory. Past this, the least recently drawn images go.
+const MEMORY_BUDGET: usize = 192 << 20;
+const WORKERS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Size {
+    /// 40 pt, in track rows.
+    Thumb,
+    /// Up to 200 pt, in grids and page headers.
+    Tile,
+}
+
+impl Size {
+    /// Pixels on the longest side, for a 2x display.
+    fn px(self) -> u32 {
+        match self {
+            Self::Thumb => 80,
+            Self::Tile => 400,
+        }
+    }
+}
+
+type Key = (u64, Size);
+
+/// FNV-1a. The disk cache names files by this, so it has to give the same answer in every build.
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// User-uploaded playlist covers come as signed URLs whose query changes on every sync. The path
+/// alone identifies the image.
+fn key(url: &str, size: Size) -> Key {
+    (hash(url.split('?').next().unwrap_or(url)), size)
+}
+
+struct Entry {
+    image: Image,
+    used: Cell<u64>,
+}
+
+struct Job {
+    /// Requests made close together, one screenful, share a batch.
+    batch: u64,
+    key: Key,
+    url: String,
+    path: PathBuf,
+}
+
+/// Called on a worker thread once the file for `key` is on disk, or failed to get there.
+pub type Landed = Arc<dyn Fn(Key, Option<PathBuf>) + Send + Sync>;
+
+/// How long a pause between requests starts a new batch.
+const BATCH_GAP: std::time::Duration = std::time::Duration::from_millis(30);
+
+#[derive(Default)]
+struct Jobs {
+    waiting: Vec<Job>,
+    batch: u64,
+    last_request: Option<std::time::Instant>,
+}
+
+impl Jobs {
+    fn push(&mut self, key: Key, url: String, path: PathBuf) {
+        let now = std::time::Instant::now();
+        if self
+            .last_request
+            .is_none_or(|last| now.duration_since(last) > BATCH_GAP)
+        {
+            self.batch += 1;
+        }
+        self.last_request = Some(now);
+        self.waiting.push(Job {
+            batch: self.batch,
+            key,
+            url,
+            path,
+        });
+    }
+
+    /// The newest batch first, so what is on screen now beats what scrolled past. Within a
+    /// batch, the order the view asked in: top of the screen first.
+    fn pop(&mut self) -> Option<Job> {
+        let newest = self.waiting.iter().map(|job| job.batch).max()?;
+        let at = self.waiting.iter().position(|job| job.batch == newest)?;
+        Some(self.waiting.remove(at))
+    }
+}
+
+struct Queue {
+    jobs: Mutex<Jobs>,
+    ready: Condvar,
+}
+
+pub struct Art {
+    cache: Option<ImageCache>,
+    dir: PathBuf,
+    images: HashMap<Key, Entry>,
+    /// Requested and not landed yet, or failed. Either way, don't ask again.
+    asked: RefCell<HashSet<Key>>,
+    bytes: usize,
+    tick: Cell<u64>,
+    queue: Arc<Queue>,
+    landed: Option<Landed>,
+}
+
+impl Art {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            cache: None,
+            dir,
+            images: HashMap::new(),
+            asked: RefCell::new(HashSet::new()),
+            bytes: 0,
+            tick: Cell::new(0),
+            queue: Arc::new(Queue {
+                jobs: Mutex::new(Jobs::default()),
+                ready: Condvar::new(),
+            }),
+            landed: None,
+        }
+    }
+
+    /// Where artwork files live.
+    pub fn default_dir() -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        home.join("Library/Caches/Musa/artwork")
+    }
+
+    /// Connects the decoder and the download workers. Until then `want` does nothing.
+    pub fn start(&mut self, cache: ImageCache, landed: Landed) {
+        self.cache = Some(cache);
+        self.landed = Some(landed.clone());
+        let _ = std::fs::create_dir_all(&self.dir);
+        for n in 0..WORKERS {
+            let (queue, landed) = (self.queue.clone(), landed.clone());
+            let _ = std::thread::Builder::new()
+                .name(format!("artwork-{n}"))
+                .spawn(move || worker(&queue, &landed));
+        }
+    }
+
+    /// The image for `url`, if it is in memory. Marks it as recently drawn. On a miss, queues the
+    /// load and returns `None`; the view re-runs when it lands.
+    pub fn get(&self, url: &str, size: Size) -> Option<&Image> {
+        let Some(entry) = self.images.get(&key(url, size)) else {
+            self.want(url, size);
+            return None;
+        };
+        entry.used.set(self.tick.get());
+        Some(&entry.image)
+    }
+
+    /// Starts loading `url` unless it is loaded, loading or failed.
+    pub fn want(&self, url: &str, size: Size) {
+        if url.is_empty() || self.cache.is_none() {
+            return;
+        }
+        let key = key(url, size);
+        if self.images.contains_key(&key) || !self.asked.borrow_mut().insert(key) {
+            return;
+        }
+        let path = self.dir.join(format!("{:016x}-{}", key.0, size.px()));
+        self.queue
+            .jobs
+            .lock()
+            .unwrap()
+            .push(key, artwork_url(url, size.px()), path);
+        self.queue.ready.notify_one();
+    }
+
+    /// Advances the clock eviction goes by. Call once per batch of landed images.
+    pub fn touch(&self) {
+        self.tick.set(self.tick.get() + 1);
+    }
+
+    /// A worker finished `key`. On the UI thread: hands the file to the decoder.
+    pub fn land(&mut self, key: Key, path: Option<PathBuf>) {
+        let (Some(path), Some(cache)) = (path, &self.cache) else {
+            return;
+        };
+        self.asked.borrow_mut().remove(&key);
+        let px = key.1.px();
+        let image = cache.file_scaled(path, px as f32 / 2.0, 2.0);
+        self.bytes += (px * px * 4) as usize;
+        self.images.insert(
+            key,
+            Entry {
+                image,
+                used: Cell::new(self.tick.get()),
+            },
+        );
+        self.evict();
+    }
+
+    fn evict(&mut self) {
+        if self.bytes <= MEMORY_BUDGET {
+            return;
+        }
+        let mut by_age: Vec<(u64, Key)> = self
+            .images
+            .iter()
+            .map(|(k, e)| (e.used.get(), *k))
+            .collect();
+        by_age.sort_unstable_by_key(|(used, _)| *used);
+        for (_, key) in by_age {
+            if self.bytes <= MEMORY_BUDGET * 3 / 4 {
+                break;
+            }
+            self.images.remove(&key);
+            self.bytes -= (key.1.px() * key.1.px() * 4) as usize;
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.images.len()
+    }
+}
+
+fn worker(queue: &Queue, landed: &Landed) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .into();
+    loop {
+        let job = {
+            let mut jobs = queue.jobs.lock().unwrap();
+            loop {
+                if let Some(job) = jobs.pop() {
+                    break job;
+                }
+                jobs = queue.ready.wait(jobs).unwrap();
+            }
+        };
+        let on_disk = job.path.exists() || download(&agent, &job).is_some();
+        landed(job.key, on_disk.then_some(job.path));
+    }
+}
+
+fn download(agent: &ureq::Agent, job: &Job) -> Option<()> {
+    let bytes = agent
+        .get(&job.url)
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(16 << 20)
+        .read_to_vec()
+        .ok()?;
+    // Write beside the target and rename, so a half-written file is never read as artwork.
+    let partial = job.path.with_extension("part");
+    std::fs::write(&partial, bytes).ok()?;
+    std::fs::rename(&partial, &job.path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started() -> Art {
+        let dir = std::env::temp_dir().join(format!("musa-art-test-{}", std::process::id()));
+        let mut art = Art::new(dir);
+        art.cache = Some(ImageCache::new(Arc::new(|| {})));
+        art
+    }
+
+    #[test]
+    fn the_newest_screenful_loads_first_and_top_down() {
+        let mut jobs = Jobs::default();
+        let push =
+            |jobs: &mut Jobs, n: u64| jobs.push((n, Size::Thumb), String::new(), PathBuf::new());
+        push(&mut jobs, 1);
+        push(&mut jobs, 2);
+        std::thread::sleep(BATCH_GAP * 2);
+        push(&mut jobs, 3);
+        push(&mut jobs, 4);
+        let order: Vec<u64> = std::iter::from_fn(|| jobs.pop())
+            .map(|job| job.key.0)
+            .collect();
+        assert_eq!(order, [3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn signed_urls_share_a_key_and_sizes_do_not() {
+        assert_eq!(
+            key("https://a/b?sig=1", Size::Tile),
+            key("https://a/b?sig=2", Size::Tile)
+        );
+        assert_ne!(
+            key("https://a/b", Size::Tile),
+            key("https://a/b", Size::Thumb)
+        );
+    }
+
+    #[test]
+    fn memory_stays_inside_the_budget_and_keeps_what_was_drawn_last() {
+        let mut art = started();
+        let tile = (400 * 400 * 4) as usize;
+        let fits = MEMORY_BUDGET / tile;
+        for i in 0..fits + 50 {
+            art.touch();
+            art.land(
+                key(&format!("u{i}"), Size::Tile),
+                Some(PathBuf::from("/nonexistent")),
+            );
+        }
+        assert!(art.bytes <= MEMORY_BUDGET);
+        assert!(art.len() < fits + 50);
+        assert!(art.get(&format!("u{}", fits + 49), Size::Tile).is_some());
+        assert!(art.get("u0", Size::Tile).is_none());
+    }
+}

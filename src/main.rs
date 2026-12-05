@@ -1,62 +1,4 @@
-mod api;
-mod model;
-mod musickit;
-mod store;
-mod sync;
-mod view;
-
-use musickit::AuthStatus;
-use rune::{App, AppHandle, AppSpec};
-
-/// Where the app stands with the user's Apple Music account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Account {
-    /// Not connected yet; holds what the system says about this app.
-    Disconnected(AuthStatus),
-    Connecting,
-    Connected {
-        can_play_catalog: bool,
-    },
-    Failed(String),
-}
-
-pub struct State {
-    pub account: Account,
-    handle: AppHandle<State>,
-}
-
-impl State {
-    /// Asks for consent if needed, then fetches tokens. The dialog and the token service both
-    /// block, so this runs on a task thread and lands its result through the handle.
-    pub fn connect(&mut self) {
-        if self.account == Account::Connecting {
-            return;
-        }
-        self.account = Account::Connecting;
-        let handle = self.handle.clone();
-        let spawned = rune::task::spawn("connect", move || {
-            let account = connect();
-            handle.update(move |s, _| s.account = account);
-        });
-        if let Err(err) = spawned {
-            self.account = Account::Failed(err.to_string());
-        }
-    }
-}
-
-fn connect() -> Account {
-    match musickit::request_authorization() {
-        Ok(AuthStatus::Authorized) => {}
-        Ok(status) => return Account::Disconnected(status),
-        Err(err) => return Account::Failed(err),
-    }
-    match musickit::tokens(false) {
-        Ok(_) => Account::Connected {
-            can_play_catalog: musickit::can_play_catalog().unwrap_or(false),
-        },
-        Err(err) => Account::Failed(err),
-    }
-}
+use musa::{api, art, library::Library, musickit, store, sync};
 
 /// `--auth-check` reports what MusicKit gives this build without prompting; `--auth-request`
 /// also asks for consent and fetches a user token. Both print to stdout and exit. Launch them
@@ -130,93 +72,53 @@ fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
     ))
 }
 
+/// Runs `work` on a thread while the main run loop turns, then exits. MusicKit needs the loop.
+fn cli(work: impl FnOnce() + Send + 'static) -> ! {
+    std::thread::spawn(move || {
+        work();
+        std::process::exit(0);
+    });
+    musickit::run_main_loop()
+}
+
 fn main() {
-    // `--api /v1/...` prints the response to one API request. A development tool.
-    if let (Some("--api"), Some(path)) =
-        (std::env::args().nth(1).as_deref(), std::env::args().nth(2))
-    {
-        std::thread::spawn(move || {
-            match api::Client::new().get(&path) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        // Development tools. Launch through `open` so macOS attributes them to Musa.
+        ["--auth-check"] => cli(|| auth_cli(false)),
+        ["--auth-request"] => cli(|| auth_cli(true)),
+        ["--api", path] => {
+            let path = path.to_owned();
+            cli(move || match api::Client::new().get(&path) {
                 Ok(body) => println!("{body}"),
                 Err(err) => println!("FAILED: {err}"),
-            }
-            std::process::exit(0);
-        });
-        musickit::run_main_loop();
-    }
-    // `--sync` fills the cache from Apple Music and prints what it took. A development tool.
-    if std::env::args().nth(1).as_deref() == Some("--sync") {
-        std::thread::spawn(|| {
+            })
+        }
+        ["--sync"] => cli(|| {
             if let Err(err) = sync_cli() {
                 println!("FAILED: {err}");
             }
-            std::process::exit(0);
-        });
-        musickit::run_main_loop();
+        }),
+        _ => {}
     }
-    if let Some(mode @ ("--auth-check" | "--auth-request")) = std::env::args().nth(1).as_deref() {
-        let request = mode == "--auth-request";
-        std::thread::spawn(move || {
-            auth_cli(request);
-            std::process::exit(0);
-        });
-        musickit::run_main_loop();
-    }
-    let app = App::new(AppSpec::new(
-        "Musa",
-        (420.0, 260.0),
-        || unreachable!(),
-        view::view,
-    ));
+
+    // Read the cache and ask MusicKit while the window and GPU come up, so the first frame draws
+    // the library.
+    let boot = std::thread::spawn(|| musa::Boot {
+        lib: store::Store::open(&sync::cache_path())
+            .and_then(|store| sync::load_library(&store))
+            .unwrap_or_default(),
+        auth: musickit::auth_status(),
+    });
+    let fallback = || musa::Boot {
+        lib: Library::default(),
+        auth: musickit::AuthStatus::NotDetermined,
+    };
+    let app = musa::app(
+        move || boot.join().unwrap_or_else(|_| fallback()),
+        art::Art::default_dir(),
+    );
     let handle = app.handle();
-    app.init(move || State {
-        account: Account::Disconnected(musickit::auth_status()),
-        handle,
-    })
-    .run();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    fn runtime(account: Account) -> Runtime<State> {
-        let handle = App::new(AppSpec::new(
-            "Musa",
-            (420.0, 260.0),
-            || unreachable!(),
-            view::view,
-        ))
-        .handle();
-        let env = Env {
-            system_dark: true,
-            scale: 2.0,
-        };
-        let mut rt = Runtime::new(State { account, handle }, view::view, (420.0, 260.0), env);
-        rt.frame(0.0);
-        rt
-    }
-
-    #[test]
-    fn connect_is_offered_only_while_disconnected() {
-        assert!(
-            runtime(Account::Disconnected(AuthStatus::NotDetermined))
-                .find("connect")
-                .is_some()
-        );
-        assert!(
-            runtime(Account::Failed("no".into()))
-                .find("connect")
-                .is_some()
-        );
-        assert!(runtime(Account::Connecting).find("connect").is_none());
-        assert!(
-            runtime(Account::Connected {
-                can_play_catalog: true
-            })
-            .find("connect")
-            .is_none()
-        );
-    }
+    app.on_ready(move |_| musa::start_sync(handle.clone()))
+        .run();
 }

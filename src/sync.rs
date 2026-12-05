@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
+use std::collections::HashMap;
+
 use crate::api::{Client, Error};
+use crate::library::Library;
 use crate::store::{Snapshot, Store};
 
 /// Where the library cache lives.
@@ -78,4 +81,14 @@ pub fn sync_playlist_tracks(
         done(&id);
     }
     Ok(())
+}
+
+/// Reads the whole cached library, playlist tracks included, ready to draw.
+pub fn load_library(store: &Store) -> Result<Library, rusqlite::Error> {
+    let snapshot = store.snapshot()?;
+    let mut tracks = HashMap::with_capacity(snapshot.playlists.len());
+    for playlist in &snapshot.playlists {
+        tracks.insert(playlist.id.clone(), store.playlist_tracks(&playlist.id)?);
+    }
+    Ok(Library::new(snapshot, tracks))
 }

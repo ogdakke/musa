@@ -45,6 +45,12 @@ pub struct Client {
     tokens: Mutex<Option<Tokens>>,
 }
 
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Client {
     pub fn new() -> Self {
         let config = ureq::Agent::config_builder()
