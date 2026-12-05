@@ -920,3 +920,25 @@ fn a_click_on_the_player_stays_on_the_player() {
         );
     }
 }
+
+#[test]
+fn names_are_links_wherever_they_are_printed() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let song = rt.state.track(0).cloned().unwrap();
+    rt.click("track-0-artist");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Artist(song.artist.clone()));
+    go(&mut rt, Nav::Songs);
+    rt.click("track-0-album");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Album(song.album_id.clone()));
+    // The artist under an album's title, and under an album's tile.
+    rt.click("page-artist-link");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Artist(song.artist.clone()));
+    go(&mut rt, Nav::Albums);
+    rt.click("tile-by-l.27");
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(rt.state.nav, Nav::Artist(_)));
+}

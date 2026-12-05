@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Align, Anim, Color, Cx, Drag, El, ElementShader, GrowthSpec, Icon, Key, Live, Phase, ScrollPos,
-    ScrollSpec, ShaderSpec, SurfaceFit, col, el, icon, row, text, text_input,
+    Align, Anim, Color, Cursor, Cx, Drag, El, ElementShader, GrowthSpec, Icon, Key, Live, Phase,
+    ScrollPos, ScrollSpec, ShaderSpec, SurfaceFit, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, SortableItem, SortableList};
 
@@ -21,7 +21,7 @@ use crate::musickit::PlayerStatus;
 use crate::prefs::{AlbumSort, Pin, SortKey};
 use crate::queue::{Repeat, Section};
 use crate::theme::{Theme, icons, radius, size, space, type_};
-use crate::{Account, Nav, QueueHead, QueueRow, State, Target};
+use crate::{Account, Link, Nav, QueueHead, QueueRow, State, Target};
 
 /// What a tile adds under its artwork: the title and one line under it.
 const TILE_TEXT_H: f32 = space::S1H + 16.0 + 1.0 + 15.0;
@@ -164,6 +164,25 @@ fn title_block(t: &Theme, title: String, under: Option<El>) -> El {
         Some(under) => block.child(under),
         None => block,
     }
+}
+
+/// A name that is a link. `words` is the text as it reads at rest, `hot` its colour under
+/// the pointer. The link is only as wide as its words, so the space beside them still
+/// belongs to whatever it sits in.
+fn link(key: String, words: El, hot: Color, to: Link) -> El {
+    row()
+        .key(key)
+        .role("link")
+        .min_w(0.0)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
+        .press_on_down()
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            s.follow(&to);
+        })
+        .child(words.min_w(0.0).group_color(hot))
 }
 
 /// The top bar's height: the strip of the content area that drags the window.
@@ -983,12 +1002,15 @@ fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El 
     if narrow {
         line = line.child(title.grow(2.0).min_w(0.0));
     } else {
-        let titles = col().grow(2.0).min_w(0.0).gap(1.0).child(title).child(
+        let titles = col().grow(2.0).min_w(0.0).gap(1.0).child(title).child(link(
+            format!("{key}-artist"),
             text(song.artist.clone())
                 .font(type_::CALLOUT)
                 .color(secondary)
                 .truncate(),
-        );
+            primary,
+            Link::Artist(song.artist.clone()),
+        ));
         line = line
             .child(artwork(
                 s,
@@ -1000,12 +1022,15 @@ fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El 
             ))
             .child(titles)
             .child(
-                text(song.album.clone())
-                    .font(type_::BODY)
-                    .color(secondary)
-                    .truncate()
-                    .grow(1.4)
-                    .min_w(0.0),
+                row().grow(1.4).min_w(0.0).child(link(
+                    format!("{key}-album"),
+                    text(song.album.clone())
+                        .font(type_::BODY)
+                        .color(secondary)
+                        .truncate(),
+                    primary,
+                    Link::AlbumOf(target.clone()),
+                )),
             );
         if dated(s) {
             let added = if track {
@@ -1088,8 +1113,6 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
         }
         _ => return None,
     };
-    // Only a library album's artist has a page to go to.
-    let linked = matches!(s.nav, Nav::Album(_));
     let shadow = |alpha: f32| Color {
         r: 0.0,
         g: 0.0,
@@ -1115,16 +1138,13 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
             .font(type_::TITLE)
             .color(t.accent)
             .truncate();
-        words = words.child(if linked {
-            line.role("link")
-                .press_on_down()
-                .on_press_tx(move |s: &mut State, tx| {
-                    tx.instant();
-                    s.go(Nav::Artist(name.clone()));
-                })
-        } else {
-            line
-        });
+        // Every artist has a page, in the library or not.
+        words = words.child(row().child(link(
+            "page-artist-link".into(),
+            line,
+            t.text_primary,
+            Link::Artist(name),
+        )));
     }
     words = words.child(
         text(facts.to_uppercase())
@@ -1262,6 +1282,8 @@ struct Tile<'a> {
     title: &'a str,
     /// The line under the title. An artist has none.
     sub: Option<String>,
+    /// Whose it is, when the line under the title is an artist's name: the line is a link.
+    by: Option<String>,
     art: &'a str,
     /// An artist: round artwork, the name centred.
     round: bool,
@@ -1278,6 +1300,7 @@ fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
         key,
         title,
         sub,
+        by,
         art,
         round,
         nav,
@@ -1349,17 +1372,20 @@ fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
             menus::open(s, target.clone(), at, tx);
         });
     }
-    match sub {
-        Some(sub) => tile.child(
-            text(sub)
-                .font(type_::CALLOUT)
-                .color(t.text_secondary)
-                .truncate()
-                .w(side)
-                .mt(1.0),
-        ),
-        None => tile,
-    }
+    let Some(sub) = sub else { return tile };
+    let line = text(sub)
+        .font(type_::CALLOUT)
+        .color(t.text_secondary)
+        .truncate();
+    tile.child(match by {
+        Some(artist) => row().w(side).mt(1.0).child(link(
+            format!("tile-by-{key}"),
+            line,
+            t.text_primary,
+            Link::Artist(artist),
+        )),
+        None => line.w(side).mt(1.0),
+    })
 }
 
 /// A round `size-control` button over a tile's cover, on `overlay-scrim`. It shows while the
@@ -1395,6 +1421,7 @@ fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         key: album.id.clone(),
         title: &album.name,
         sub: Some(album.artist.clone()),
+        by: Some(album.artist.clone()),
         art: &album.artwork,
         round: false,
         nav: Nav::Album(album.id.clone()),
@@ -1412,6 +1439,7 @@ fn artist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         key: artist.id.clone(),
         title: &artist.name,
         sub: None,
+        by: None,
         // The artist's picture once their page is known, a cover of theirs until then.
         art: match s.artists.get(&artist.name) {
             Some(page) if !page.artwork.is_empty() => &page.artwork,
@@ -1443,6 +1471,7 @@ fn playlist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         } else {
             count(songs, "song")
         }),
+        by: None,
         art: &list.artwork,
         round: false,
         nav: Nav::Playlist(list.id.clone()),
@@ -1817,6 +1846,7 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
                     key: format!("{title}-{}", release.item.id),
                     title: &release.item.name,
                     sub: Some(release.release_date.get(..4).unwrap_or_default().to_owned()),
+                    by: None,
                     art: &release.item.artwork,
                     round: false,
                     nav: s.release_nav(&release.item),
@@ -1868,6 +1898,8 @@ fn home_page(s: &State, look: Look, content_w: f32) -> El {
                 key: format!("{n}-{}", item.id),
                 title: &item.name,
                 sub: Some(item.by.clone()),
+                // An album's line is its artist. A playlist's is a curator, with no page.
+                by: (item.kind == Kind::Album).then(|| item.by.clone()),
                 art: &item.artwork,
                 round: false,
                 nav: Nav::Remote(item.id.clone()),
@@ -2608,12 +2640,15 @@ fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::qu
                 .color(t.text_primary)
                 .truncate(),
         )
-        .child(
+        .child(link(
+            format!("queue-artist-{}", song.id),
             text(song.artist.clone())
                 .font(type_::CALLOUT)
                 .color(t.text_secondary)
                 .truncate(),
-        );
+            t.text_primary,
+            Link::Artist(song.artist.clone()),
+        ));
     let mut line = row()
         .key(if section.is_none() {
             "queue-current".to_owned()
