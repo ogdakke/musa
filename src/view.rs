@@ -765,38 +765,33 @@ pub(crate) fn avatar(t: &Theme, side: f32) -> El {
         .child(icon(&icons::SILHOUETTE, (side * 0.6).round()).color(t.text_secondary))
 }
 
-/// Under "Apple Music": the account's country once connected, else where it stands.
-pub(crate) fn account_status(s: &State) -> String {
+/// Where the account stands, for Settings.
+pub(crate) fn account_status(s: &State) -> &'static str {
     match &s.account {
-        Account::Connected => s
-            .prefs
-            .storefront
-            .clone()
-            .unwrap_or_else(|| "Connected".to_owned()),
-        Account::Connecting => "Connecting".to_owned(),
-        Account::Disconnected(_) | Account::Failed(_) => "Not Connected".to_owned(),
+        Account::Connected => "Connected",
+        Account::Connecting => "Connecting",
+        Account::Disconnected(_) | Account::Failed(_) => "Not Connected",
     }
 }
 
-/// The account, at the foot of the sidebar: the avatar, "Apple Music" and its country. It opens
-/// the account menu, which leads to Settings. The user asked for it; the Sidebar spec keeps
-/// actions in menus, and this is one.
+/// The account, at the foot of the sidebar: the avatar and "Apple Music", with "Not Connected"
+/// under it when that is so. It opens the account menu, which leads to Settings. The user asked
+/// for it; the Sidebar spec keeps actions in menus, and this is one.
 fn account_button(s: &State, t: &Theme) -> El {
-    let names = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            text("Apple Music")
-                .font(type_::BODY)
-                .color(t.text_primary)
-                .truncate(),
-        )
-        .child(
-            text(account_status(s))
+    let mut names = col().grow(1.0).min_w(0.0).child(
+        text("Apple Music")
+            .font(type_::BODY)
+            .color(t.text_primary)
+            .truncate(),
+    );
+    if matches!(s.account, Account::Disconnected(_) | Account::Failed(_)) {
+        names = names.child(
+            text("Not Connected")
                 .font(type_::CALLOUT)
                 .color(t.text_secondary)
                 .truncate(),
         );
+    }
     row()
         .key("account-button")
         .role("button")

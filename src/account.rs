@@ -1,47 +1,12 @@
-//! The Apple Music account: where it is, and disconnecting from it. Apple Music's API has no
-//! profile, so there is no name or picture to show; the storefront's country is all Apple says.
-//! It is kept in prefs and drawn from there; a refresh after launch picks up changes.
-
-use rune::AppHandle;
+//! The Apple Music account: connecting is in `lib.rs`, disconnecting is here. Apple Music's
+//! API has no profile, so there is no name or picture to show.
 
 use crate::State;
 
-/// The storefront's country, from `/v1/me/storefront`.
-fn storefront_name(json: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    value["data"][0]["attributes"]["name"]
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// Asks Apple Music where the account is, on a background thread, and lands it if it changed.
-pub fn refresh(handle: AppHandle<State>) {
-    let _ = std::thread::Builder::new()
-        .name("account".into())
-        .spawn(move || {
-            let client = crate::api::Client::new();
-            let Some(country) = client
-                .get("/v1/me/storefront")
-                .ok()
-                .and_then(|json| storefront_name(&json))
-            else {
-                return;
-            };
-            handle.update(move |s, _| {
-                if s.prefs.storefront.as_deref() != Some(&country) {
-                    s.prefs.storefront = Some(country);
-                    s.prefs.save();
-                }
-            });
-        });
-}
-
 impl State {
-    /// Once the window is up: the account's country, then a sync. Neither after the user
-    /// disconnected.
+    /// Once the window is up: a sync, unless the user disconnected.
     pub fn after_launch(&mut self) {
         if self.account == crate::Account::Connected {
-            refresh(self.handle.clone());
             crate::start_sync(self.handle.clone());
         }
     }
@@ -88,7 +53,6 @@ impl State {
         prefs.playing_from = None;
         prefs.page = None;
         prefs.synced_at = None;
-        prefs.storefront = None;
         prefs.save();
         let db = crate::sync::cache_path();
         let files = [
@@ -104,17 +68,5 @@ impl State {
                 let _ = std::fs::remove_file(file);
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn storefront_reads_the_country() {
-        let json = r#"{"data":[{"id":"fi","type":"storefronts","attributes":{"name":"Finland"}}]}"#;
-        assert_eq!(storefront_name(json).as_deref(), Some("Finland"));
-        assert_eq!(storefront_name(r#"{"data":[]}"#), None);
     }
 }

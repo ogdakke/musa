@@ -117,7 +117,7 @@ Where the app differs because the user asked:
 - Back and Forward: the arrows, a two-finger sideways swipe, Cmd-[ and Cmd-].
 - The menu of the playing song has "Show in", which opens the list it plays from.
 - An account button sits at the foot of the sidebar, under a hairline: a default avatar,
-  "Apple Music", and the account's country (or Not Connected). It opens a native menu:
+  "Apple Music" (with Not Connected under it when so). It opens a native menu:
   where Musa stands, Sync Library, Settings… (⌘,, also in the app menu), and Disconnect….
 - Settings is its own titled, fixed-size window sharing the app's state
   (`src/settings.rs`): an account card with Connect or Disconnect…, the library's size,
@@ -248,7 +248,7 @@ gets Music.app's output quality but can't queue arbitrary catalog tracks.
   answers 404 on the public API (checked 2026-12-06). Music gets them through private
   frameworks; no entitlement opens them. Sign in with Apple would give a name only, once,
   editable by the user, and needs a provisioning profile. The Mac's own user is not the
-  Apple Music account, so Musa doesn't show it. `/v1/me/storefront` gives the country.
+  Apple Music account, so Musa doesn't show it.
 - Removing from the library, and renaming, reordering or deleting playlists. Private only.
 - MusicKit's library write methods don't exist on macOS, so adding to the library, creating
   playlists, ratings and favorites go through the REST API.

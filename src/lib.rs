@@ -1499,7 +1499,6 @@ impl State {
             let connected = account == Account::Connected;
             handle.update(move |s, _| s.account = account);
             if connected {
-                account::refresh(handle.clone());
                 start_sync(handle);
             }
         });

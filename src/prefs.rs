@@ -142,8 +142,6 @@ pub struct Prefs {
     pub appearance: Appearance,
     /// When the library last synced with Apple Music, in seconds since 1970.
     pub synced_at: Option<u64>,
-    /// The account's country, from its Apple Music storefront.
-    pub storefront: Option<String>,
     /// The user disconnected Musa from Apple Music. Launch doesn't sync until they connect.
     pub disconnected: bool,
     #[serde(skip)]
