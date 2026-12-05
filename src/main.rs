@@ -297,7 +297,40 @@ fn cli(work: impl FnOnce() + Send + 'static) -> ! {
     musickit::run_main_loop()
 }
 
+/// With `MUSA_LAUNCH_TRACE=<file>` set, writes every launch mark, Rune's and Musa's own, to the
+/// file a few seconds after launch, as milliseconds since the process started.
+fn launch_trace(started: std::time::Instant) {
+    let Some(path) = std::env::var_os("MUSA_LAUNCH_TRACE") else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("launch-trace".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut marks = rune::marks::marks();
+            marks.sort_by_key(|(_, at)| *at);
+            // The process's start on the wall clock, so a launcher's own clock can place it.
+            let epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_sub(started.elapsed());
+            let head = format!("{:.3} process.start.epoch\n", epoch.as_secs_f64());
+            let lines: String = std::iter::once(head)
+                .chain(marks.iter().map(|(name, at)| {
+                    let ms = at.saturating_duration_since(started).as_secs_f64() * 1000.0;
+                    format!("{ms:8.1} {name}\n")
+                }))
+                .collect();
+            let _ = std::fs::write(path, lines);
+        });
+}
+
 fn main() {
+    // When the process started, from the system's record, so the time before `main` counts.
+    let started = std::time::Instant::now()
+        .checked_sub(rune::process_age().unwrap_or_default())
+        .unwrap_or_else(std::time::Instant::now);
+    rune::marks::mark("musa.main");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // Development tools. Launch through `open` so macOS attributes them to Musa.
@@ -359,24 +392,35 @@ fn main() {
     let in_bundle = std::env::current_exe()
         .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
         && !snap;
-    let boot = std::thread::spawn(move || musa::Boot {
-        lib: store::Store::open(&sync::cache_path())
+    let boot = std::thread::spawn(move || {
+        let lib = store::Store::open(&sync::cache_path())
             .and_then(|store| sync::load_library(&store))
-            .unwrap_or_default(),
-        auth: musickit::auth_status(),
-        prefs: {
-            let prefs = musa::prefs::Prefs::load(musa::prefs::Prefs::default_path());
-            if snap { prefs.detached() } else { prefs }
-        },
-        player: if in_bundle {
+            .unwrap_or_default();
+        rune::marks::mark("musa.boot.library");
+        let auth = musickit::auth_status();
+        rune::marks::mark("musa.boot.auth");
+        let prefs = musa::prefs::Prefs::load(musa::prefs::Prefs::default_path());
+        let prefs = if snap { prefs.detached() } else { prefs };
+        let player = if in_bundle {
             let path = musa::player::Saved::default_path();
             musa::player::Player::restored(musa::player::Saved::load(&path), path)
         } else {
             musa::player::Player::silent()
-        },
-        home: musa::home::Home::load(&musa::home::Home::default_path()),
-        albums: musa::albums::Albums::load(&musa::albums::Albums::default_path()),
-        artists: musa::artists::Artists::load(&musa::artists::Artists::default_path()),
+        };
+        rune::marks::mark("musa.boot.player");
+        let home = musa::home::Home::load(&musa::home::Home::default_path());
+        let albums = musa::albums::Albums::load(&musa::albums::Albums::default_path());
+        let artists = musa::artists::Artists::load(&musa::artists::Artists::default_path());
+        rune::marks::mark("musa.boot.done");
+        musa::Boot {
+            lib,
+            auth,
+            prefs,
+            player,
+            home,
+            albums,
+            artists,
+        }
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
@@ -388,11 +432,19 @@ fn main() {
         artists: musa::artists::Artists::default(),
     };
     let app = musa::app(
-        move || boot.join().unwrap_or_else(|_| fallback()),
+        move || {
+            rune::marks::mark("musa.init.join");
+            let boot = boot.join().unwrap_or_else(|_| fallback());
+            rune::marks::mark("musa.init.joined");
+            boot
+        },
         art::Art::default_dir(),
     );
+    rune::marks::mark("musa.app");
     let handle = app.handle();
     app.on_ready(move |_| {
+        rune::marks::mark("musa.ready");
+        launch_trace(started);
         if in_bundle {
             musa::start_player(handle.clone());
         }
