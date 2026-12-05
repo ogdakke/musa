@@ -406,3 +406,39 @@ fn the_sort_menu_orders_a_playlist_and_plays_it() {
     rt.update(|s, _| s.play_all(true));
     assert!(rt.state.player.queue.shuffle && rt.state.player.playing());
 }
+
+#[test]
+fn search_lists_apple_music_under_the_library_and_plays_from_it() {
+    let found = |n: u32| Song {
+        id: format!("{n}"),
+        catalog_id: format!("{n}"),
+        name: format!("Backseat {n}"),
+        artist: "Someone".into(),
+        duration_ms: 180_000,
+        ..Song::default()
+    };
+    let mut rt = runtime(library());
+    rt.update(move |s, _| {
+        s.search = rune::TextEdit::new("backseat");
+        s.search_changed();
+        s.catalog = vec![found(1), found(2), found(3)];
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.track_count(), 0, "nothing in the library");
+    assert!(
+        rt.find("catalog").is_some(),
+        "the catalogue's answers show instead of No Results"
+    );
+    double_click(&mut rt, "catalog-2");
+    assert_eq!(playing(&rt), "Backseat 2");
+    assert_eq!(
+        rt.state.player.queue.later.len(),
+        1,
+        "the results after it follow"
+    );
+    go(&mut rt, Nav::Songs);
+    assert!(
+        rt.state.catalog.is_empty(),
+        "leaving search drops its results"
+    );
+}

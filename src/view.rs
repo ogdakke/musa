@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use rune::{
-    Anim, Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row,
-    text, text_input,
+    Anim, Color, Cx, El, GrowthSpec, Icon, ScrollSpec, SurfaceFit, col, el, icon, row, text,
+    text_input,
 };
 use rune_kit::{Kit, MenuItem, ScrollBar, Slider, SortableItem, SortableList, context_menu};
 
@@ -188,10 +188,7 @@ fn search_field(s: &State, t: &Theme) -> El {
         .on_edit(|s: &mut State| &mut s.search)
         .on_input_change(|s: &mut State, tx| {
             tx.instant();
-            s.list_active = false;
-            s.filter = TextEdit::new("");
-            s.page += 1;
-            s.refresh();
+            s.search_changed();
         });
     row()
         .key("search-field")
@@ -813,6 +810,15 @@ fn track_page(s: &State, look: Look) -> El {
     let on_page = s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_));
     let filtering = !s.filter.text.trim().is_empty();
     if count == 0 && !filtering {
+        if s.query().is_some() && !s.catalog.is_empty() {
+            let top = col().w_full().child(title_block(t, page_title(s)));
+            return pinned(
+                format!("tracks-{}", s.page),
+                top,
+                catalog_section(s, t),
+                look.k,
+            );
+        }
         let message = match s.query() {
             Some(query) => Message::new(
                 "No Results",
@@ -867,12 +873,106 @@ fn track_page(s: &State, look: Look) -> El {
         .child(title_block(t, page_title(s)))
         .child(tools(s, t, tally(t, count)))
         .child(col().w_full().px(inset).child(song_head(s, t)));
-    pinned(
-        format!("tracks-{}", s.page),
-        top,
-        col().w_full().px(inset).child(rows),
-        look.k,
-    )
+    let mut body = col().w_full().child(col().w_full().px(inset).child(rows));
+    if s.query().is_some() && !s.catalog.is_empty() {
+        body = body.child(catalog_section(s, t));
+    }
+    pinned(format!("tracks-{}", s.page), top, body, look.k)
+}
+
+/// Search results from the Apple Music catalogue, under the library's own.
+fn catalog_section(s: &State, t: &Theme) -> El {
+    let inset = space::S8 - space::S2;
+    let mut list = col().key("catalog").w_full().px(inset).child(
+        text("Apple Music")
+            .font(type_::HEADLINE)
+            .color(t.text_primary)
+            .px(space::S2)
+            .pt(space::S6)
+            .pb(space::S2),
+    );
+    for (i, song) in s.catalog.iter().enumerate() {
+        list = list.child(catalog_row(s, t, song, i));
+    }
+    list
+}
+
+fn catalog_row(s: &State, t: &Theme, song: &Song, i: usize) -> El {
+    let now_playing = s
+        .player
+        .current()
+        .is_some_and(|current| current.id == song.id);
+    let titles = col()
+        .grow(2.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(song.name.clone())
+                .font(type_::BODY)
+                .color(if now_playing {
+                    t.accent
+                } else {
+                    t.text_primary
+                })
+                .truncate(),
+        )
+        .child(
+            text(song.artist.clone())
+                .font(type_::CALLOUT)
+                .color(t.text_secondary)
+                .truncate(),
+        );
+    row()
+        .key(format!("catalog-{}", song.id))
+        .role("row")
+        .label(song.name.clone())
+        .w_full()
+        .h(size::ROW)
+        .px(space::S2)
+        .gap(space::S3)
+        .radius(radius::SM)
+        .center_y()
+        .hover(t.fill_hover)
+        .hover_motion(Anim::INSTANT, Anim::INSTANT)
+        .on_double_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            s.play(&Target::Catalog(i));
+        })
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            tx.instant();
+            s.menu = Some((Target::Catalog(i), at));
+        })
+        .child(
+            el().pin(Some(space::S2), Some(0.0), Some(space::S2), None)
+                .h(1.0)
+                .fill(if i > 0 {
+                    t.separator
+                } else {
+                    Color::TRANSPARENT
+                }),
+        )
+        .child(artwork(
+            s,
+            t,
+            &song.artwork,
+            Size::Thumb,
+            size::ROW_ART,
+            radius::XS,
+        ))
+        .child(titles)
+        .child(
+            text(song.album.clone())
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .truncate()
+                .grow(1.4)
+                .min_w(0.0),
+        )
+        .child(time_cell(
+            duration(song.duration_ms),
+            t.text_secondary,
+            type_::NUMBER,
+        ))
 }
 
 /// A page whose `top` stays put while `body` scrolls under it, so the title, the sort and the

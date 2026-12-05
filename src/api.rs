@@ -43,6 +43,8 @@ impl std::fmt::Display for Error {
 pub struct Client {
     agent: ureq::Agent,
     tokens: Mutex<Option<Tokens>>,
+    /// The account's storefront, such as "fi". Catalogue requests are per storefront.
+    storefront: Mutex<Option<String>>,
 }
 
 impl Default for Client {
@@ -60,6 +62,7 @@ impl Client {
         Self {
             agent: config.into(),
             tokens: Mutex::new(None),
+            storefront: Mutex::new(None),
         }
     }
 
@@ -210,6 +213,20 @@ fn first(mut names: Vec<String>) -> String {
     }
 }
 
+/// Percent-encodes a query value.
+fn percent(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 fn song(r: Resource<SongAttrs>) -> Option<Song> {
     let a = r.attributes?;
     let album_id = r
@@ -315,6 +332,61 @@ impl Client {
             );
         }
         Ok(out)
+    }
+
+    /// The account's storefront code. Asked once, then remembered.
+    pub fn storefront(&self) -> Result<String, Error> {
+        if let Some(code) = self.storefront.lock().unwrap().clone() {
+            return Ok(code);
+        }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            data: Vec<Id>,
+        }
+        let body: Body = serde_json::from_str(&self.get("/v1/me/storefront")?)
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        let code = body
+            .data
+            .into_iter()
+            .next()
+            .map(|s| s.id)
+            .ok_or_else(|| Error::Decode("no storefront".into()))?;
+        *self.storefront.lock().unwrap() = Some(code.clone());
+        Ok(code)
+    }
+
+    /// Songs in the Apple Music catalogue that match `term`, best first. Their `id` and
+    /// `catalog_id` are both the catalogue id.
+    pub fn catalog_songs(&self, term: &str) -> Result<Vec<Song>, Error> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Results {
+            songs: Option<Page<SongAttrs>>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            results: Results,
+        }
+        let path = format!(
+            "/v1/catalog/{}/search?types=songs&limit=25&term={}",
+            self.storefront()?,
+            percent(term)
+        );
+        let body: Body =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        let found = body.results.songs.map(|page| page.data).unwrap_or_default();
+        Ok(found
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
     }
 
     pub fn library_songs(&self) -> Result<Vec<Song>, Error> {

@@ -101,11 +101,14 @@ private struct Request: Decodable {
 /// Builds a MusicKit song from what the library cache already holds, so starting playback
 /// needs no request first. MusicKit decodes its items from the Apple Music API's JSON.
 private func song(_ item: Item) throws -> Song {
-    var params: [String: Any] = ["id": item.id, "kind": "song", "isLibrary": true]
-    if !item.catalogId.isEmpty { params["catalogId"] = item.catalogId }
+    // Library ids start with "i."; anything else is a catalogue id.
+    let inLibrary = item.id.hasPrefix("i.")
+    var params: [String: Any] = ["id": item.id, "kind": "song"]
+    if inLibrary { params["isLibrary"] = true }
+    if inLibrary && !item.catalogId.isEmpty { params["catalogId"] = item.catalogId }
     let json: [String: Any] = [
         "id": item.id,
-        "type": "library-songs",
+        "type": inLibrary ? "library-songs" : "songs",
         "attributes": [
             "name": item.name,
             "artistName": item.artist,

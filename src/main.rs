@@ -120,6 +120,43 @@ fn play_test() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Searches the catalogue for `term`, prints what came back and plays the first song for a
+/// few seconds.
+fn search_test(term: &str) {
+    let start = std::time::Instant::now();
+    let songs = match api::Client::new().catalog_songs(term) {
+        Ok(songs) => songs,
+        Err(err) => return println!("FAILED: {err}"),
+    };
+    println!("{} songs in {:?}", songs.len(), start.elapsed());
+    for song in songs.iter().take(5) {
+        println!(
+            "  {} | {} | {} | {} ms | id {}",
+            song.name, song.artist, song.album, song.duration_ms, song.id
+        );
+    }
+    let Some(first) = songs.first() else { return };
+    musickit::player_start(|event| {
+        println!(
+            "event: {:?} {} at {:.0}s {:?}",
+            event.status, event.song, event.time, event.error
+        )
+    });
+    let item = musickit::PlayItem {
+        tag: 1,
+        id: first.id.clone(),
+        catalog_id: first.catalog_id.clone(),
+        name: first.name.clone(),
+        artist: first.artist.clone(),
+        album: first.album.clone(),
+        duration_ms: first.duration_ms,
+    };
+    musickit::player_play(1, &[item], 0.0, true);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    musickit::player_stop();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 /// The account's storefront: HTTP status and raw body. The smallest request that needs both
 /// tokens.
 fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
@@ -159,6 +196,10 @@ fn main() {
             })
         }
         ["--play-test"] => cli(play_test),
+        ["--search", term] => {
+            let term = term.to_owned();
+            cli(move || search_test(&term))
+        }
         ["--sync"] => cli(|| {
             if let Err(err) = sync_cli() {
                 println!("FAILED: {err}");

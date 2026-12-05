@@ -66,6 +66,8 @@ pub enum Tracks {
 pub enum Target {
     /// A row of the track list on screen.
     Track(usize),
+    /// A search result from the Apple Music catalogue.
+    Catalog(usize),
     /// An album, by id.
     Album(String),
 }
@@ -110,6 +112,13 @@ pub struct State {
     /// Whether the queue panel shows.
     pub queue_open: bool,
     /// The open right-click menu and where it opened.
+    /// Songs from the Apple Music catalogue that match the search, and the search they are for.
+    pub catalog: Vec<Song>,
+    pub catalog_term: String,
+    /// The newest search asked of the catalogue. Older answers are dropped.
+    search_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// Whether the app can reach Apple Music. Off in tests and outside the bundle.
+    pub online: bool,
     pub menu: Option<(Target, PointerPress)>,
     /// Where the sort menu beside the filter is open, if it is.
     pub sort_menu: Option<PointerPress>,
@@ -155,6 +164,10 @@ impl State {
             selected: None,
             player,
             queue_open: false,
+            catalog: Vec::new(),
+            catalog_term: String::new(),
+            search_seq: Arc::default(),
+            online: false,
             menu: None,
             sort_menu: None,
             scrub: None,
@@ -180,6 +193,8 @@ impl State {
     pub fn go(&mut self, nav: Nav) {
         self.nav = nav;
         self.search = TextEdit::new("");
+        self.catalog.clear();
+        self.catalog_term.clear();
         self.filter = TextEdit::new("");
         self.page += 1;
         self.list_active = false;
@@ -349,6 +364,7 @@ impl State {
     fn songs_of(&self, target: &Target) -> Vec<Song> {
         match target {
             Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
+            Target::Catalog(i) => self.catalog.get(*i).cloned().into_iter().collect(),
             Target::Album(id) => self
                 .lib
                 .album_songs(id)
@@ -396,6 +412,9 @@ impl State {
     pub fn play(&mut self, target: &Target) {
         match target {
             Target::Track(i) => self.play_track(*i),
+            Target::Catalog(i) => self
+                .player
+                .play_list(self.catalog.clone(), *i, "Apple Music"),
             Target::Album(id) => {
                 let name = self
                     .lib
@@ -413,6 +432,39 @@ impl State {
 
     pub fn play_last(&mut self, target: &Target) {
         self.player.play_last(self.songs_of(target));
+    }
+
+    /// The search text changed: the library answers at once, the catalogue a moment later.
+    pub fn search_changed(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.filter = TextEdit::new("");
+        self.page += 1;
+        self.list_active = false;
+        self.refresh();
+        let seq = self.search_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(term) = self.query().map(str::to_owned) else {
+            self.catalog.clear();
+            self.catalog_term.clear();
+            return;
+        };
+        if !self.online || term == self.catalog_term {
+            return;
+        }
+        let (latest, handle) = (self.search_seq.clone(), self.handle.clone());
+        let _ = rune::task::spawn("search", move || {
+            // Wait out fast typing, then ask only if this is still the newest search.
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            if latest.load(Ordering::Relaxed) != seq {
+                return;
+            }
+            let songs = catalog_client().catalog_songs(&term).unwrap_or_default();
+            handle.update(move |s, _| {
+                if latest.load(Ordering::Relaxed) == seq {
+                    s.catalog = songs;
+                    s.catalog_term = term;
+                }
+            });
+        });
     }
 
     /// Space: play or pause, or start the list on screen when nothing is queued.
@@ -612,8 +664,15 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// The client catalogue searches share, so tokens and the storefront are fetched once.
+fn catalog_client() -> &'static api::Client {
+    static CLIENT: std::sync::OnceLock<api::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(api::Client::new)
+}
+
 /// Starts taking the player's reports. Call once, when the app is up.
 pub fn start_player(handle: AppHandle<State>) {
+    handle.update(|s, _| s.online = true);
     musickit::player_start(move |event| {
         handle.update(move |s, _| {
             s.player.on_event(&event);
