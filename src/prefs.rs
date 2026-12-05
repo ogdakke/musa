@@ -1,5 +1,5 @@
-//! What Musa remembers between launches: how each list is sorted, what is pinned, and the page
-//! that was open. One small JSON file.
+//! What Musa remembers between launches: how each list is sorted, what is pinned, the page
+//! that was open and where the window was. One small JSON file.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,6 +42,55 @@ pub enum Pin {
     Album(String),
 }
 
+/// A screen's top-left and size, in the desktop's physical pixels.
+pub type Screen = ((i32, i32), (u32, u32));
+
+/// The window's frame, its screen, and whether it filled the screen, in the desktop's physical
+/// pixels: Rune's [`rune::WindowPlacement`], minus what doesn't outlive a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub position: (i32, i32),
+    pub content_size: (u32, u32),
+    pub scale: f64,
+    pub maximized: bool,
+    pub full_screen: bool,
+    /// The screen the window was on: its position and size.
+    pub display: Option<Screen>,
+}
+
+impl Frame {
+    /// The frame to keep, unless the window is minimized: its frame then is the Dock's.
+    pub fn of(placement: &rune::WindowPlacement) -> Option<Self> {
+        (!placement.minimized).then_some(Self {
+            position: placement.position,
+            content_size: placement.content_size,
+            scale: placement.scale,
+            maximized: placement.maximized,
+            full_screen: placement.full_screen,
+            display: placement.display,
+        })
+    }
+
+    pub fn placement(&self) -> rune::WindowPlacement {
+        rune::WindowPlacement {
+            position: self.position,
+            content_size: self.content_size,
+            scale: self.scale,
+            maximized: self.maximized,
+            full_screen: self.full_screen,
+            display: self.display,
+            ..Default::default()
+        }
+    }
+
+    /// Whether the screen the window was on is still connected, where it was. A frame saved
+    /// on a screen since unplugged or moved would open the window out of reach.
+    pub fn screen_still_there(&self, screens: &[Screen]) -> bool {
+        self.display
+            .is_some_and(|display| screens.contains(&display))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -58,6 +107,8 @@ pub struct Prefs {
     pub page_scroll: f32,
     /// Whether the Playing Next panel showed.
     pub queue_open: bool,
+    /// Where the window was. Kept up to date as it moves, written on quit.
+    pub window: Option<Frame>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -93,6 +144,7 @@ impl Prefs {
             page: None,
             page_scroll: 0.0,
             queue_open: false,
+            window: None,
             ..self
         }
     }
@@ -213,6 +265,13 @@ mod tests {
         prefs.page = Some(crate::Nav::Playlist("p.1".into()));
         prefs.page_scroll = 320.0;
         prefs.queue_open = true;
+        prefs.window = Frame::of(&rune::WindowPlacement {
+            position: (-1200, 40),
+            content_size: (2360, 1520),
+            scale: 2.0,
+            display: Some(((-2560, 0), (2560, 1440))),
+            ..Default::default()
+        });
         let read: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(read, prefs);
     }
@@ -236,5 +295,27 @@ mod tests {
         assert_eq!(detached.page, None);
         assert!(!detached.queue_open);
         assert_eq!(detached.path, None);
+    }
+
+    #[test]
+    fn a_minimized_window_keeps_the_frame_it_had() {
+        let minimized = rune::WindowPlacement {
+            minimized: true,
+            ..Default::default()
+        };
+        assert_eq!(Frame::of(&minimized), None);
+    }
+
+    #[test]
+    fn a_frame_on_a_screen_since_unplugged_is_not_restored() {
+        let side = ((-2560, 0), (2560, 1440));
+        let main = ((0, 0), (3024, 1964));
+        let frame = Frame::of(&rune::WindowPlacement {
+            display: Some(side),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(frame.screen_still_there(&[main, side]));
+        assert!(!frame.screen_still_there(&[main]));
     }
 }
