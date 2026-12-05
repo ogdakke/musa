@@ -96,16 +96,13 @@ fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
 }
 
 fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some(mode @ ("--auth-check" | "--auth-request")) => {
-            let request = mode == "--auth-request";
-            std::thread::spawn(move || {
-                auth_cli(request);
-                std::process::exit(0);
-            });
-            musickit::run_main_loop();
-        }
-        _ => {}
+    if let Some(mode @ ("--auth-check" | "--auth-request")) = std::env::args().nth(1).as_deref() {
+        let request = mode == "--auth-request";
+        std::thread::spawn(move || {
+            auth_cli(request);
+            std::process::exit(0);
+        });
+        musickit::run_main_loop();
     }
     let app = App::new(AppSpec::new(
         "Musa",
