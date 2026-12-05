@@ -1987,7 +1987,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "musa"
 version = "0.1.0"
 dependencies = [
+ "image",
  "rune",
+ "rune-fx",
  "rune-kit",
  "rusqlite",
  "serde",
@@ -3175,6 +3177,17 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "zeroize",
+]
+
+[[package]]
+name = "rune-fx"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=73a256ae2451b00ac19ce996b1c0758bdcde138a#73a256ae2451b00ac19ce996b1c0758bdcde138a"
+dependencies = [
+ "bytemuck",
+ "rune-motion",
+ "rune-staging",
+ "wgpu",
 ]
 
 [[package]]

@@ -9,6 +9,8 @@ hot = ["rune/hot"]
 [dependencies]
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "73a256ae2451b00ac19ce996b1c0758bdcde138a" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "73a256ae2451b00ac19ce996b1c0758bdcde138a" }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "73a256ae2451b00ac19ce996b1c0758bdcde138a" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

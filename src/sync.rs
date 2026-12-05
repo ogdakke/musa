@@ -75,10 +75,22 @@ pub fn sync_playlist_tracks(
     store: &mut Store,
     mut done: impl FnMut(&str),
 ) -> Result<(), SyncError> {
-    for id in store.stale_playlists()? {
-        let tracks = client.playlist_tracks(&id)?;
-        store.replace_playlist_tracks(&id, &tracks)?;
-        done(&id);
+    // Six playlists at a time. The fetches run side by side and the cache is written here.
+    const WORKERS: usize = 6;
+    let stale = store.stale_playlists()?;
+    for batch in stale.chunks(WORKERS) {
+        let fetched: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|id| scope.spawn(move || client.playlist_tracks(id)))
+                .collect();
+            jobs.into_iter().map(|job| job.join()).collect()
+        });
+        for (id, tracks) in batch.iter().zip(fetched) {
+            let Ok(tracks) = tracks else { continue };
+            store.replace_playlist_tracks(id, &tracks?)?;
+            done(id);
+        }
     }
     Ok(())
 }

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::model::{Album, Artist, Playlist, Song};
+use crate::prefs::{AlbumSort, Sort, SortKey};
 use crate::store::Snapshot;
 
 #[derive(Default)]
@@ -20,6 +21,73 @@ pub struct Library {
     album_songs: HashMap<String, Vec<u32>>,
     /// Album indices, newest addition first.
     pub recent_albums: Vec<u32>,
+    /// Each song's place when the library is sorted by title, artist and album. Sorting any
+    /// list of songs is then a sort of small integers.
+    ranks: [Vec<u32>; 4],
+    /// Each song's album as an index into `albums`, or `u32::MAX`. Apple gives a date added
+    /// for albums only, so a song takes its album's.
+    song_album: Vec<u32>,
+    /// "track-0", "track-1" and so on, one for every row a track list can have. A list of
+    /// 50,000 rows asks for every key when it changes, so the keys are made once.
+    pub row_keys: Vec<String>,
+    /// A cover to stand for each artist, in step with `artists`: one of their albums'. Apple
+    /// gives library artists no picture of their own.
+    pub artist_art: Vec<String>,
+}
+
+/// What sorting and filtering compare: case folded, with a leading "The " dropped the way
+/// Music does.
+fn sort_text(text: &str) -> String {
+    let folded = text.to_lowercase();
+    folded
+        .strip_prefix("the ")
+        .map(str::to_owned)
+        .unwrap_or(folded)
+}
+
+fn ranks(songs: &[Song], key: impl Fn(&Song) -> String) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..songs.len() as u32).collect();
+    order.sort_by_cached_key(|&i| key(&songs[i as usize]));
+    let mut rank = vec![0; songs.len()];
+    for (place, &i) in order.iter().enumerate() {
+        rank[i as usize] = place as u32;
+    }
+    rank
+}
+
+/// The words of a filter or search, lowercased.
+pub fn words(query: &str) -> Vec<String> {
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a song outside the library's own list (a playlist track) matches every word.
+pub fn song_matches(song: &Song, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let haystack = format!("{}\n{}\n{}", song.name, song.artist, song.album).to_lowercase();
+    words.iter().all(|w| haystack.contains(w.as_str()))
+}
+
+/// Sorts indices into a playlist's `songs` in place.
+pub fn sort_tracks(order: &mut [u32], songs: &[Song], sort: Sort) {
+    let song = |i: u32| &songs[i as usize];
+    match sort.key {
+        SortKey::Title => order.sort_by_cached_key(|&i| sort_text(&song(i).name)),
+        SortKey::Artist => order.sort_by_cached_key(|&i| sort_text(&song(i).artist)),
+        SortKey::Album => order.sort_by_cached_key(|&i| sort_text(&song(i).album)),
+        // Apple gives no date for a playlist track. A playlist grows at its end, so its order
+        // is the order songs were added, and the newest is the last.
+        SortKey::Added => order.sort_unstable_by_key(|&i| std::cmp::Reverse(i)),
+        SortKey::Time => order.sort_by_key(|&i| song(i).duration_ms),
+    }
+    if sort.descending {
+        order.reverse();
+    }
 }
 
 impl Library {
@@ -52,6 +120,70 @@ impl Library {
                 .date_added
                 .cmp(&albums[a as usize].date_added)
         });
+        let album_at: HashMap<&str, u32> = albums
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id.as_str(), i as u32))
+            .collect();
+        let song_album: Vec<u32> = songs
+            .iter()
+            .map(|s| {
+                album_at
+                    .get(s.album_id.as_str())
+                    .copied()
+                    .unwrap_or(u32::MAX)
+            })
+            .collect();
+        // Newest album first, then the album's songs in track order. Dates are ISO text, so
+        // flipping every byte sorts them newest first.
+        let added = |s: &Song| {
+            let date = album_at
+                .get(s.album_id.as_str())
+                .map_or("", |&a| albums[a as usize].date_added.as_str());
+            let newest_first: String = date.bytes().map(|b| (255 - b) as char).collect();
+            format!(
+                "{newest_first:\u{ff}<24}\n{}\n{:02}{:04}",
+                s.album_id, s.disc_no, s.track_no
+            )
+        };
+        let by_added = ranks(&songs, added);
+        let rows = playlist_tracks
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(songs.len());
+        let row_keys = (0..rows).map(|i| format!("track-{i}")).collect();
+        let mut cover_of: HashMap<&str, &str> = HashMap::new();
+        for album in albums.iter().filter(|album| !album.artwork.is_empty()) {
+            cover_of
+                .entry(album.artist.as_str())
+                .or_insert(album.artwork.as_str());
+        }
+        let artist_art: Vec<String> = artists
+            .iter()
+            .map(|artist| {
+                cover_of
+                    .get(artist.name.as_str())
+                    .map(|url| (*url).to_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let ranks = [
+            ranks(&songs, |s| sort_text(&s.name)),
+            ranks(&songs, |s| {
+                format!(
+                    "{}\n{}\n{:04}",
+                    sort_text(&s.artist),
+                    sort_text(&s.album),
+                    s.track_no
+                )
+            }),
+            ranks(&songs, |s| {
+                format!("{}\n{:02}{:04}", sort_text(&s.album), s.disc_no, s.track_no)
+            }),
+            by_added,
+        ];
         Self {
             songs,
             albums,
@@ -61,6 +193,10 @@ impl Library {
             haystacks,
             album_songs,
             recent_albums,
+            ranks,
+            song_album,
+            row_keys,
+            artist_art,
         }
     }
 
@@ -70,11 +206,117 @@ impl Library {
 
     /// Indices of songs whose name, artist or album contain every word of `query`.
     pub fn search(&self, query: &str) -> Vec<u32> {
-        let query = query.to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
-        (0..self.songs.len() as u32)
-            .filter(|&i| words.iter().all(|w| self.haystacks[i as usize].contains(w)))
+        let mut all: Vec<u32> = (0..self.songs.len() as u32).collect();
+        self.filter(&mut all, &words(query));
+        all
+    }
+
+    /// Keeps the library songs in `indices` that match every word.
+    pub fn filter(&self, indices: &mut Vec<u32>, words: &[String]) {
+        if !words.is_empty() {
+            indices.retain(|&i| {
+                words
+                    .iter()
+                    .all(|w| self.haystacks[i as usize].contains(w.as_str()))
+            });
+        }
+    }
+
+    /// Sorts indices of library songs in place. `indices` must not repeat a song.
+    pub fn sort(&self, indices: &mut [u32], sort: Sort) {
+        match sort.key {
+            SortKey::Title => self.by_rank(indices, &self.ranks[0]),
+            SortKey::Artist => self.by_rank(indices, &self.ranks[1]),
+            SortKey::Album => self.by_rank(indices, &self.ranks[2]),
+            SortKey::Added => self.by_rank(indices, &self.ranks[3]),
+            // Ties in length fall back to title order.
+            SortKey::Time => indices.sort_unstable_by_key(|&i| {
+                (u64::from(self.songs[i as usize].duration_ms) << 32)
+                    | u64::from(self.ranks[0][i as usize])
+            }),
+        }
+        if sort.descending {
+            indices.reverse();
+        }
+    }
+
+    /// Orders `indices` by each song's place in `rank`. A big list drops every song into its
+    /// place and reads them back, which is linear. A small one sorts.
+    fn by_rank(&self, indices: &mut [u32], rank: &[u32]) {
+        if indices.len() * 8 < rank.len() {
+            indices.sort_unstable_by_key(|&i| rank[i as usize]);
+            return;
+        }
+        const EMPTY: u32 = u32::MAX;
+        let mut places = vec![EMPTY; rank.len()];
+        for &i in indices.iter() {
+            places[rank[i as usize] as usize] = i;
+        }
+        for (slot, song) in indices
+            .iter_mut()
+            .zip(places.into_iter().filter(|&i| i != EMPTY))
+        {
+            *slot = song;
+        }
+    }
+
+    /// Keeps the albums in `indices` whose name or artist match every word, then sorts them.
+    pub fn arrange_albums(
+        &self,
+        indices: &mut Vec<u32>,
+        words: &[String],
+        sort: Option<AlbumSort>,
+    ) {
+        let album = |i: u32| &self.albums[i as usize];
+        if !words.is_empty() {
+            indices.retain(|&i| {
+                let haystack = format!("{}\n{}", album(i).name, album(i).artist).to_lowercase();
+                words.iter().all(|w| haystack.contains(w.as_str()))
+            });
+        }
+        match sort {
+            None => {}
+            Some(AlbumSort::Title) => indices.sort_by_cached_key(|&i| sort_text(&album(i).name)),
+            Some(AlbumSort::Artist) => {
+                indices.sort_by_cached_key(|&i| {
+                    (sort_text(&album(i).artist), album(i).release_date.clone())
+                });
+            }
+            Some(AlbumSort::Year) => {
+                indices.sort_by(|&a, &b| album(b).release_date.cmp(&album(a).release_date));
+            }
+            Some(AlbumSort::Added) => {
+                indices.sort_by(|&a, &b| album(b).date_added.cmp(&album(a).date_added))
+            }
+        }
+    }
+
+    /// Indices of artists whose name matches every word.
+    pub fn filter_artists(&self, words: &[String]) -> Vec<u32> {
+        (0..self.artists.len() as u32)
+            .filter(|&i| {
+                let name = self.artists[i as usize].name.to_lowercase();
+                words.iter().all(|w| name.contains(w.as_str()))
+            })
             .collect()
+    }
+
+    /// Playlists whose name has every word, in sidebar order.
+    pub fn filter_playlists(&self, words: &[String]) -> Vec<u32> {
+        (0..self.playlists.len() as u32)
+            .filter(|&i| {
+                let name = self.playlists[i as usize].name.to_lowercase();
+                words.iter().all(|w| name.contains(w.as_str()))
+            })
+            .collect()
+    }
+
+    /// The day song `i` of the library was added, as `YYYY-MM-DD`, or empty.
+    pub fn song_added(&self, i: u32) -> &str {
+        let album = self.song_album.get(i as usize).copied().unwrap_or(u32::MAX);
+        self.albums
+            .get(album as usize)
+            .map_or("", |a| a.date_added.get(..10).unwrap_or(&a.date_added))
     }
 
     pub fn album_songs(&self, album_id: &str) -> &[u32] {
@@ -128,6 +370,38 @@ mod tests {
         assert_eq!(lib.search("BLUE order"), [0]);
         assert_eq!(lib.search("green"), [] as [u32; 0]);
         assert_eq!(lib.search(""), [0, 1]);
+    }
+
+    #[test]
+    fn sorting_ignores_case_and_a_leading_the_and_reverses() {
+        let songs = vec![
+            song("beta", "The Zeds", "", 0),
+            song("Alpha", "abba", "", 0),
+            song("The Crown", "Mid", "", 0),
+        ];
+        let lib = Library::new(
+            Snapshot {
+                songs,
+                ..Snapshot::default()
+            },
+            HashMap::new(),
+        );
+        let sorted = |key, descending| {
+            let mut all = vec![0, 1, 2];
+            lib.sort(&mut all, Sort { key, descending });
+            all
+        };
+        assert_eq!(
+            sorted(SortKey::Title, false),
+            [1, 0, 2],
+            "Alpha, beta, (The) Crown"
+        );
+        assert_eq!(
+            sorted(SortKey::Artist, false),
+            [1, 2, 0],
+            "abba, Mid, (The) Zeds"
+        );
+        assert_eq!(sorted(SortKey::Artist, true), [0, 2, 1]);
     }
 
     #[test]

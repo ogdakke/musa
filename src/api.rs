@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::home::{Item, Kind, Shelf};
 use crate::model::{Album, Artist, Playlist, Song};
 use crate::musickit::{self, Tokens};
 
@@ -43,6 +44,8 @@ impl std::fmt::Display for Error {
 pub struct Client {
     agent: ureq::Agent,
     tokens: Mutex<Option<Tokens>>,
+    /// The account's storefront, such as "fi". Catalogue requests are per storefront.
+    storefront: Mutex<Option<String>>,
 }
 
 impl Default for Client {
@@ -60,6 +63,7 @@ impl Client {
         Self {
             agent: config.into(),
             tokens: Mutex::new(None),
+            storefront: Mutex::new(None),
         }
     }
 
@@ -210,6 +214,20 @@ fn first(mut names: Vec<String>) -> String {
     }
 }
 
+/// Percent-encodes a query value.
+fn percent(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 fn song(r: Resource<SongAttrs>) -> Option<Song> {
     let a = r.attributes?;
     let album_id = r
@@ -315,6 +333,319 @@ impl Client {
             );
         }
         Ok(out)
+    }
+
+    /// The account's storefront code. Asked once, then remembered.
+    pub fn storefront(&self) -> Result<String, Error> {
+        if let Some(code) = self.storefront.lock().unwrap().clone() {
+            return Ok(code);
+        }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            data: Vec<Id>,
+        }
+        let body: Body = serde_json::from_str(&self.get("/v1/me/storefront")?)
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        let code = body
+            .data
+            .into_iter()
+            .next()
+            .map(|s| s.id)
+            .ok_or_else(|| Error::Decode("no storefront".into()))?;
+        *self.storefront.lock().unwrap() = Some(code.clone());
+        Ok(code)
+    }
+
+    /// Songs in the Apple Music catalogue that match `term`, best first. Their `id` and
+    /// `catalog_id` are both the catalogue id.
+    pub fn catalog_songs(&self, term: &str) -> Result<Vec<Song>, Error> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Results {
+            songs: Option<Page<SongAttrs>>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            results: Results,
+        }
+        let path = format!(
+            "/v1/catalog/{}/search?types=songs&limit=25&term={}",
+            self.storefront()?,
+            percent(term)
+        );
+        let body: Body =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        let found = body.results.songs.map(|page| page.data).unwrap_or_default();
+        Ok(found
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
+    }
+
+    /// The account's recommendations as shelves of albums and playlists. Stations are left
+    /// out: Musa can't play them yet.
+    pub fn recommendations(&self) -> Result<Vec<Shelf>, Error> {
+        let body: serde_json::Value =
+            serde_json::from_str(&self.get("/v1/me/recommendations?limit=30")?)
+                .map_err(|e| Error::Decode(e.to_string()))?;
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        let shelves = body["data"].as_array().map_or(&[][..], Vec::as_slice);
+        Ok(shelves
+            .iter()
+            .filter_map(|shelf| {
+                let items: Vec<Item> = shelf["relationships"]["contents"]["data"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|item| {
+                        let attrs = &item["attributes"];
+                        let (kind, by) = match item["type"].as_str()? {
+                            "albums" => (Kind::Album, &attrs["artistName"]),
+                            "playlists" => (Kind::Playlist, &attrs["curatorName"]),
+                            _ => return None,
+                        };
+                        Some(Item {
+                            kind,
+                            id: text(&item["id"]),
+                            name: text(&attrs["name"]),
+                            by: text(by),
+                            artwork: text(&attrs["artwork"]["url"]),
+                        })
+                    })
+                    .take(crate::home::SHELF_ITEMS)
+                    .collect();
+                let title = text(&shelf["attributes"]["title"]["stringForDisplay"]);
+                (!items.is_empty() && !title.is_empty()).then_some(Shelf { title, items })
+            })
+            .collect())
+    }
+
+    /// The songs of an album or a playlist in the catalogue, in its order. A playlist gives
+    /// its first hundred.
+    pub fn catalog_tracks(&self, kind: Kind, id: &str) -> Result<Vec<Song>, Error> {
+        let (group, limit) = match kind {
+            Kind::Album => ("albums", 300),
+            Kind::Playlist => ("playlists", 100),
+        };
+        let path = format!(
+            "/v1/catalog/{}/{group}/{id}/tracks?limit={limit}",
+            self.storefront()?
+        );
+        let page: Page<SongAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page
+            .data
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
+    }
+
+    /// A whole album from the catalogue with all its tracks, in one request. `id` is a
+    /// library album id ("l.…") or a catalogue id. An album the catalogue lacks comes back
+    /// with no tracks.
+    pub fn full_album(&self, id: &str) -> Result<crate::albums::Full, Error> {
+        #[derive(Deserialize)]
+        struct Track {
+            id: String,
+            #[serde(rename = "type", default)]
+            kind: String,
+            attributes: Option<SongAttrs>,
+        }
+        #[derive(Deserialize)]
+        struct Tracks {
+            #[serde(default)]
+            data: Vec<Track>,
+        }
+        #[derive(Deserialize)]
+        struct Rel {
+            tracks: Option<Tracks>,
+        }
+        #[derive(Deserialize)]
+        struct Album {
+            id: String,
+            attributes: Option<AlbumAttrs>,
+            relationships: Option<Rel>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            data: Vec<Album>,
+        }
+        let path = if id.starts_with("l.") {
+            format!("/v1/me/library/albums/{id}/catalog?include=tracks")
+        } else {
+            format!(
+                "/v1/catalog/{}/albums/{id}?include=tracks",
+                self.storefront()?
+            )
+        };
+        let body = match self.get(&path) {
+            Ok(body) => body,
+            Err(Error::Status(404, _)) => return Ok(crate::albums::Full::default()),
+            Err(err) => return Err(err),
+        };
+        let body: Body = serde_json::from_str(&body).map_err(|e| Error::Decode(e.to_string()))?;
+        let Some(found) = body.data.into_iter().next() else {
+            return Ok(crate::albums::Full::default());
+        };
+        let attrs = found.attributes.unwrap_or_default();
+        let album_id = found.id;
+        let tracks = found
+            .relationships
+            .and_then(|rel| rel.tracks)
+            .map(|tracks| tracks.data)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|track| track.kind == "songs")
+            .filter_map(|track| {
+                song(Resource {
+                    id: track.id,
+                    attributes: track.attributes,
+                    relationships: None,
+                })
+            })
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song.album_id.clone_from(&album_id);
+                song
+            })
+            .collect();
+        Ok(crate::albums::Full {
+            item: Item {
+                kind: Kind::Album,
+                id: album_id,
+                name: attrs.name,
+                by: attrs.artist_name,
+                artwork: attrs.artwork.url,
+            },
+            genre: first(attrs.genre_names),
+            release_date: attrs.release_date,
+            tracks,
+        })
+    }
+
+    /// An artist's page from the catalogue. With `library_id` the artist is the library's
+    /// own; without, the best match for `name`. An artist the catalogue lacks comes back
+    /// with no id.
+    pub fn artist_page(
+        &self,
+        name: &str,
+        library_id: Option<&str>,
+    ) -> Result<crate::artists::Page, Error> {
+        use crate::artists::{Page as ArtistPage, Release};
+        use serde_json::Value;
+        let json = |body: String| -> Result<Value, Error> {
+            serde_json::from_str(&body).map_err(|e| Error::Decode(e.to_string()))
+        };
+        let id_of = |value: &Value| value.get("id").and_then(Value::as_str).map(str::to_owned);
+        let mut id = None;
+        if let Some(library_id) = library_id {
+            match self.get(&format!("/v1/me/library/artists/{library_id}/catalog")) {
+                Ok(body) => id = json(body)?["data"].get(0).and_then(id_of),
+                Err(Error::Status(404, _)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        let storefront = self.storefront()?;
+        if id.is_none() {
+            let path = format!(
+                "/v1/catalog/{storefront}/search?types=artists&limit=1&term={}",
+                percent(name)
+            );
+            id = json(self.get(&path)?)?["results"]["artists"]["data"]
+                .get(0)
+                .and_then(id_of);
+        }
+        let Some(id) = id else {
+            return Ok(ArtistPage::default());
+        };
+        let path = format!(
+            "/v1/catalog/{storefront}/artists/{id}?views=top-songs,latest-release,full-albums,singles"
+        );
+        let mut body = json(self.get(&path)?)?;
+        let mut artist = body["data"].get_mut(0).map(Value::take).unwrap_or_default();
+        let mut view = |name: &str| artist["views"][name]["data"].take();
+        let releases = |data: Value| -> Vec<Release> {
+            serde_json::from_value::<Vec<Resource<AlbumAttrs>>>(data)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(album)
+                .map(|album| Release {
+                    item: Item {
+                        kind: Kind::Album,
+                        id: album.id,
+                        name: album.name,
+                        by: album.artist,
+                        artwork: album.artwork,
+                    },
+                    release_date: album.release_date,
+                    tracks: album.track_count,
+                })
+                .collect()
+        };
+        let top = serde_json::from_value::<Vec<Resource<SongAttrs>>>(view("top-songs"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect();
+        let latest = releases(view("latest-release")).into_iter().next();
+        let albums = releases(view("full-albums"));
+        let singles = releases(view("singles"));
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        Ok(ArtistPage {
+            id,
+            name: text(&artist["attributes"]["name"]),
+            artwork: text(&artist["attributes"]["artwork"]["url"]),
+            top,
+            latest,
+            albums,
+            singles,
+        })
+    }
+
+    /// All the top songs of a catalogue artist, up to a hundred.
+    pub fn artist_top(&self, artist_id: &str) -> Result<Vec<Song>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/artists/{artist_id}/view/top-songs?limit=100",
+            self.storefront()?
+        );
+        let page: Page<SongAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page
+            .data
+            .into_iter()
+            .filter_map(song)
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song
+            })
+            .collect())
+    }
+
+    /// The catalogue album a catalogue song is on.
+    pub fn album_of_song(&self, song_id: &str) -> Result<Option<String>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/songs/{song_id}/albums?limit=1",
+            self.storefront()?
+        );
+        let page: Page<AlbumAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page.data.into_iter().next().map(|album| album.id))
     }
 
     pub fn library_songs(&self) -> Result<Vec<Song>, Error> {

@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use rune::{Image, ImageCache};
 
@@ -21,6 +22,24 @@ pub enum Size {
     Thumb,
     /// Up to 200 pt, in grids and page headers.
     Tile,
+    /// The picture across the top of an artist page.
+    Hero,
+    /// The hero picture, lightly blurred. Made from the hero file once and kept on disk.
+    HeroSoft,
+    /// The hero picture, heavily blurred. Made the same way.
+    HeroBlur,
+    /// The heavy blur over all of the picture, for when the page has scrolled.
+    HeroFull,
+}
+
+/// How a blurred copy of a picture is made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Blur {
+    /// The Gaussian's sigma as a fraction of the picture's width.
+    sigma: f32,
+    /// Where down the picture the copy starts to show and where it shows in full, as
+    /// fractions of its height. It is clear above. None shows all of it.
+    fade: Option<(f32, f32)>,
 }
 
 impl Size {
@@ -29,6 +48,23 @@ impl Size {
         match self {
             Self::Thumb => 80,
             Self::Tile => 400,
+            Self::Hero => 1400,
+            Self::HeroSoft => 512,
+            Self::HeroBlur | Self::HeroFull => 256,
+        }
+    }
+
+    /// For a blurred copy, how it is made. The copies are small and the blur and the fade are
+    /// already in their pixels, so laying them over the sharp picture is three plain images:
+    /// the GPU does no blurring and no extra passes. The fades suit the middle band of a
+    /// square picture, which is what an artist page shows.
+    fn blur(self) -> Option<Blur> {
+        let blur = |sigma, fade| Some(Blur { sigma, fade });
+        match self {
+            Self::HeroSoft => blur(0.006, Some((0.35, 0.49))),
+            Self::HeroBlur => blur(0.045, Some((0.45, 0.65))),
+            Self::HeroFull => blur(0.045, None),
+            _ => None,
         }
     }
 }
@@ -51,6 +87,8 @@ fn key(url: &str, size: Size) -> Key {
 struct Entry {
     image: Image,
     used: Cell<u64>,
+    /// When a cover that had to be downloaded arrived. It fades in from then.
+    arrived: Option<Instant>,
 }
 
 struct Job {
@@ -59,10 +97,16 @@ struct Job {
     key: Key,
     url: String,
     path: PathBuf,
+    /// For a blurred copy: the file it is made from, which `url` downloads, and the sigma.
+    from: Option<(PathBuf, Blur)>,
 }
 
 /// Called on a worker thread once the file for `key` is on disk, or failed to get there.
-pub type Landed = Arc<dyn Fn(Key, Option<PathBuf>) + Send + Sync>;
+/// The flag says whether the file had to be downloaded.
+pub type Landed = Arc<dyn Fn(Key, Option<PathBuf>, bool) + Send + Sync>;
+
+/// `duration-base`: how long a late cover takes to fade in.
+pub const FADE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// How long a pause between requests starts a new batch.
 const BATCH_GAP: std::time::Duration = std::time::Duration::from_millis(30);
@@ -75,7 +119,7 @@ struct Jobs {
 }
 
 impl Jobs {
-    fn push(&mut self, key: Key, url: String, path: PathBuf) {
+    fn push(&mut self, key: Key, url: String, path: PathBuf, from: Option<(PathBuf, Blur)>) {
         let now = std::time::Instant::now();
         if self
             .last_request
@@ -89,6 +133,7 @@ impl Jobs {
             key,
             url,
             path,
+            from,
         });
     }
 
@@ -116,6 +161,8 @@ pub struct Art {
     tick: Cell<u64>,
     queue: Arc<Queue>,
     landed: Option<Landed>,
+    /// When the last fade ends. Frames keep coming until then.
+    fading_until: Option<Instant>,
 }
 
 impl Art {
@@ -132,6 +179,7 @@ impl Art {
                 ready: Condvar::new(),
             }),
             landed: None,
+            fading_until: None,
         }
     }
 
@@ -167,6 +215,24 @@ impl Art {
         Some(&entry.image)
     }
 
+    /// How opaque to draw the image for `url`: 1 for a cover from the cache, rising from 0 over
+    /// [`FADE`] for one that was just downloaded. Eases out.
+    pub fn opacity(&self, url: &str, size: Size) -> f32 {
+        let arrived = self
+            .images
+            .get(&key(url, size))
+            .and_then(|entry| entry.arrived);
+        let Some(arrived) = arrived else { return 1.0 };
+        let left = 1.0 - (arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+        1.0 - left * left
+    }
+
+    /// Whether a cover is fading in right now.
+    pub fn fading(&self) -> bool {
+        self.fading_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
     /// Starts loading `url` unless it is loaded, loading or failed.
     pub fn want(&self, url: &str, size: Size) {
         if url.is_empty() || self.cache.is_none() {
@@ -176,12 +242,29 @@ impl Art {
         if self.images.contains_key(&key) || !self.asked.borrow_mut().insert(key) {
             return;
         }
-        let path = self.dir.join(format!("{:016x}-{}", key.0, size.px()));
+        let file = |px: u32| self.dir.join(format!("{:016x}-{px}", key.0));
+        let job = match size.blur() {
+            // A blurred copy comes from the hero file, downloaded first if it isn't there.
+            Some(blur) => (
+                artwork_url(url, Size::Hero.px()),
+                // The recipe is in the name, so changing it makes new files.
+                self.dir.join(format!(
+                    "{:016x}-{}-blur{:.0}-{:.0}-{:.0}.png",
+                    key.0,
+                    size.px(),
+                    blur.sigma * 1000.0,
+                    blur.fade.map_or(0.0, |fade| fade.0 * 100.0),
+                    blur.fade.map_or(0.0, |fade| fade.1 * 100.0),
+                )),
+                Some((file(Size::Hero.px()), blur)),
+            ),
+            None => (artwork_url(url, size.px()), file(size.px()), None),
+        };
         self.queue
             .jobs
             .lock()
             .unwrap()
-            .push(key, artwork_url(url, size.px()), path);
+            .push(key, job.0, job.1, job.2);
         self.queue.ready.notify_one();
     }
 
@@ -191,7 +274,7 @@ impl Art {
     }
 
     /// A worker finished `key`. On the UI thread: hands the file to the decoder.
-    pub fn land(&mut self, key: Key, path: Option<PathBuf>) {
+    pub fn land(&mut self, key: Key, path: Option<PathBuf>, downloaded: bool) {
         let (Some(path), Some(cache)) = (path, &self.cache) else {
             return;
         };
@@ -204,8 +287,12 @@ impl Art {
             Entry {
                 image,
                 used: Cell::new(self.tick.get()),
+                arrived: downloaded.then(Instant::now),
             },
         );
+        if downloaded {
+            self.fading_until = Some(Instant::now() + FADE);
+        }
         self.evict();
     }
 
@@ -249,14 +336,47 @@ fn worker(queue: &Queue, landed: &Landed) {
                 jobs = queue.ready.wait(jobs).unwrap();
             }
         };
-        let on_disk = job.path.exists() || download(&agent, &job).is_some();
-        landed(job.key, on_disk.then_some(job.path));
+        let cached = job.path.exists();
+        let on_disk = cached
+            || match &job.from {
+                Some((source, blur)) => {
+                    (source.exists() || download(&agent, &job.url, source).is_some())
+                        && blurred(source, &job.path, job.key.1.px(), *blur).is_some()
+                }
+                None => download(&agent, &job.url, &job.path).is_some(),
+            };
+        landed(job.key, on_disk.then_some(job.path), !cached);
     }
 }
 
-fn download(agent: &ureq::Agent, job: &Job) -> Option<()> {
+/// Writes a small, Gaussian-blurred copy of the picture at `source` to `path`. Runs on an
+/// artwork worker, once per picture.
+fn blurred(source: &std::path::Path, path: &std::path::Path, px: u32, blur: Blur) -> Option<()> {
+    let picture = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let small = picture.thumbnail(px, px).to_rgba8();
+    let mut soft = image::imageops::blur(&small, blur.sigma * small.width() as f32);
+    let height = soft.height().max(2) as f32 - 1.0;
+    for (_, y, pixel) in soft.enumerate_pixels_mut() {
+        let shown = blur.fade.map_or(1.0, |(from, to)| {
+            let t = ((y as f32 / height - from) / (to - from).max(0.001)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        });
+        pixel.0[3] = (shown * 255.0).round() as u8;
+    }
+    let partial = path.with_extension("part");
+    soft.save_with_format(&partial, image::ImageFormat::Png)
+        .ok()?;
+    std::fs::rename(&partial, path).ok()
+}
+
+fn download(agent: &ureq::Agent, url: &str, path: &std::path::Path) -> Option<()> {
     let bytes = agent
-        .get(&job.url)
+        .get(url)
         .call()
         .ok()?
         .body_mut()
@@ -265,9 +385,9 @@ fn download(agent: &ureq::Agent, job: &Job) -> Option<()> {
         .read_to_vec()
         .ok()?;
     // Write beside the target and rename, so a half-written file is never read as artwork.
-    let partial = job.path.with_extension("part");
+    let partial = path.with_extension("part");
     std::fs::write(&partial, bytes).ok()?;
-    std::fs::rename(&partial, &job.path).ok()
+    std::fs::rename(&partial, path).ok()
 }
 
 #[cfg(test)]
@@ -284,8 +404,9 @@ mod tests {
     #[test]
     fn the_newest_screenful_loads_first_and_top_down() {
         let mut jobs = Jobs::default();
-        let push =
-            |jobs: &mut Jobs, n: u64| jobs.push((n, Size::Thumb), String::new(), PathBuf::new());
+        let push = |jobs: &mut Jobs, n: u64| {
+            jobs.push((n, Size::Thumb), String::new(), PathBuf::new(), None)
+        };
         push(&mut jobs, 1);
         push(&mut jobs, 2);
         std::thread::sleep(BATCH_GAP * 2);
@@ -319,6 +440,7 @@ mod tests {
             art.land(
                 key(&format!("u{i}"), Size::Tile),
                 Some(PathBuf::from("/nonexistent")),
+                false,
             );
         }
         assert!(art.bytes <= MEMORY_BUDGET);

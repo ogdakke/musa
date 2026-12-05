@@ -45,26 +45,103 @@ load time has no benchmark yet.
 
 Nothing new in layout. Someone coming from Apple Music should know where everything is.
 
-The Musa design system sets the look: `design/README.md` for the rules, `design/tokens.json`
-for the values. `src/theme.rs` reads its colours from that file at start-up, and a test checks
-the sizes against it. To update, copy the two files from the design system again.
+The Musa design system sets the look. `design/README.md` has the rules, `design/tokens.json`
+the values, and `design/components/` one spec per component plus `reference.css`, the
+reference stylesheet with every measure. Read the spec of a component before touching it.
+`src/theme.rs` reads its colours from the tokens file at start-up, and a test checks the sizes
+against it. To update, copy the files from the design system again.
+
+Built to the component specs: the transport bar with its now-playing well, the slider, icon
+buttons and buttons, the page header with Play and Shuffle, song rows with the number column
+and the More button, tiles with their two round buttons, round artist tiles, the sidebar with
+Pins and All Playlists, the search field with its clear button, and native menus.
 
 Not built yet from the design system:
 
-- The transport bar. Milestone 2.
-- Keyboard: arrows in lists and the sidebar, Command-F, Escape, Return, Space.
-- Menus on right-click, and the play and More buttons over a tile.
-- Artwork fading in when it arrives late. It appears at once today.
-- A grid that stretches tiles to fill the row. Tiles are a fixed 160px.
-- Selected rows turning grey when the list loses focus. They stay red.
+- The volume slider in the transport bar. MusicKit's player has no volume of its own.
+- Tab between the sidebar, the list and the transport bar. Rune's own Tab order applies.
+- SF Symbols in the window. Rune draws the design system's own glyphs. Menus are native and
+  do use SF Symbols.
+- The hairline under a hovered row. The row's own hairline goes, the next row's stays.
+- Add to Library, Add to Playlist, Favorite and Remove from Library. They are in the menu,
+  disabled, as the Menu spec asks for actions that don't work yet.
 
-Where the app can't follow it:
+Where the app differs because the user asked:
 
-- Pins. Apple's API doesn't expose them.
-- Round artist tiles. The library API gives artists a name and no picture, so Artists is a
-  list of names.
+- Hover is instant both ways on list rows. The design system fades it out.
+- The menu says Add to Queue where the design system says Play Last.
+- Songs and playlists open newest first, and the sort button and the filter sit above every
+  list. Song lists can sort by Artist and by Date Added from the headings.
+- Search also lists songs from the Apple Music catalogue under the library's results.
+- A selected row is red while the list is the last thing used and grey after, which stands
+  in for keyboard focus.
+- The player is a liquid glass capsule floating over the bottom of the content, drawn by
+  `rune-fx`'s lens through the compositor in `src/glass.rs`, with no shadow. It is laid out
+  as Apple Music's: controls, artwork, title, artist and album, More, a thin progress line.
+  On the scrubber the song steps back, the bar thickens and the times show. The design
+  system has a fixed TransportBar with a thumb on its slider.
+- Every artist's and album's name is a link, wherever it is printed.
+- No rubber banding yet. Rune only stretches scroll views in its synthesized trackpad mode,
+  whose curve can't be set from the app. Turning it on also delayed page swipes.
+- The artist picture stays behind the page and blurs progressively. An artwork worker makes
+  small blurred copies once, with their fade down the picture in the pixels, and keeps them
+  on disk (`src/art.rs`). The page lays them over the sharp picture as plain images: no
+  shader and no extra pass. Scrolling fades in one that is all blur.
+- A top bar over the content drags the window and holds Back, Forward, the sort button and
+  the filter. It is clear at rest and frosts over once the page scrolls. Column headings
+  scroll with the page.
+- No divide between the library and Apple Music. An album page lists the whole album, an
+  artist page is the catalogue's (picture, top songs, latest release, albums, singles), and
+  Go to Album and Go to Artist work for any song. The library's own copy of a song is used
+  wherever there is one. Whole albums and artist pages are cached on disk (`albums.json`,
+  `artists.json`) and a sync fetches them ahead for everything in the library.
+- Home shows Apple Music's recommendations. Shelves scroll sideways.
+- Back and Forward: the arrows, a two-finger sideways swipe, Cmd-[ and Cmd-].
+- The menu of the playing song has "Show in", which opens the list it plays from.
+
+Where Apple's API changes what the app can do:
+
+- Pins. Apple's API doesn't expose Music's pins (`/v1/me/library/pins` answers "Unknown
+  library resource type"). Musa keeps its own: Pin in the menu of an album or a playlist puts
+  it at the top of the sidebar.
+- Artist pictures. The library API gives artists a name and no picture. A tile shows the
+  catalogue's picture once the artist's page is cached, and a cover of theirs until then.
+- A catalogue album opened from a search result waits for one request: there is nothing
+  local to draw first.
 - The first sync has no cache to draw, and the design system rules out loading text. The app
   draws the empty library until the sync lands, about 16 seconds for 2,750 songs.
+
+## Lists
+
+- The title, the sort and the filter stay put while the list scrolls under them.
+- Song lists sort by a click on a column heading: once for its natural order, again to flip
+  it, a third time to go back to the list's own order. Musa saves the sort for each list in
+  `prefs.json`. Songs opens by date added, newest first. Albums too.
+- Apple gives a date added for albums and not for songs, so a song takes its album's date.
+- The filter field narrows the list on screen as you type. It matches every word against
+  title, artist and album.
+- A new sort starts at the top.
+
+## The queue
+
+Musa keeps the queue and gives MusicKit the current song and the one after it. That is what
+lets it do more than the system queue:
+
+- Two lists follow the current song. Up Next is what you queued by hand. The second is the
+  rest of the album, playlist or list you started from. Up Next plays first.
+- Starting another album replaces the second list and keeps Up Next. Nothing asks whether to
+  clear the queue.
+- Any song can be removed or moved to the front. History is in the same panel, and a song in
+  it can play again or be queued again.
+- Shuffle changes only the rest of the list. Turning it off puts that back in order.
+- The queue and the position survive quitting.
+- A list gives the queue at most 1,000 songs, so starting playback costs the same in a
+  library of any size.
+
+- Drag a song in Playing Next to reorder it.
+- The menu says Play Next and Add to Queue.
+- A playlist opens newest first. Apple gives no date for a playlist track, but a playlist
+  grows at its end, so its order is the order songs were added. Click Date Added to flip it.
 
 ## How sign-in works
 
@@ -184,9 +261,10 @@ scripts/bundle   builds and signs target/Musa.app
    signing our own developer token with a MusicKit key and getting the user token from
    `SKCloudServiceController`.
 1. **Library, read only.** Done: API client, SQLite sync, sidebar, songs, albums grid with
-   artwork, artists, album and playlist pages, search, benchmarks. Playlist tracks sync one
-   playlist at a time, 25 seconds for 40. Make that parallel.
-2. **Playback.** Player shim, queue, transport bar, Now Playing, media keys, play from any list.
+   artwork, artists, album and playlist pages, search, sorting, filtering, benchmarks.
+2. **Playback.** Done: player shim, queue, transport bar, queue panel, play from any list,
+   right-click menus, Space, arrows and Return. Songs follow each other without a gap. Not
+   checked yet: media keys and the system Now Playing panel, which MusicKit should handle.
 3. **Catalog.** Catalog search, artist and album pages, recommendations, recently played.
 4. **Writes.** Add to library, favorites, ratings, create playlists and add tracks.
 5. **Release.** Icon, hardened runtime, Developer ID signing, notarization, updates.

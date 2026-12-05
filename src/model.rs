@@ -1,6 +1,7 @@
 //! The library as Musa keeps it: plain rows, the same shape in memory and in the cache.
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Song {
     pub id: String,
     pub name: String,

@@ -3,8 +3,9 @@
 A native macOS Apple Music client built on [Rune](https://github.com/anomalyco/rune). See
 [PLAN.md](PLAN.md).
 
-Today it browses your library: recently added, artists, albums, songs, playlists and search,
-drawn from a local cache. It doesn't play music yet.
+Today it browses and plays your library: recently added, artists, albums, songs, playlists
+and search, drawn from a local cache, with its own queue. Catalogue browsing and editing the
+library come later.
 
 ## Run
 
