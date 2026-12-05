@@ -1246,13 +1246,19 @@ const SCENES: &[Scene] = &[
     ("albums", |s| s.go(Nav::Albums)),
     ("artists", |s| s.go(Nav::Artists)),
     ("artist", |s| {
-        // The first library artist whose page is cached.
-        let name = s
-            .lib
-            .artists
-            .iter()
-            .map(|a| a.name.clone())
-            .find(|name| s.artists.get(name).is_some());
+        // The artist `MUSA_ARTIST` names, else the first library artist whose page is
+        // cached. With `MUSA_PLAYING` set a song plays meanwhile. Both are for measuring.
+        let name = std::env::var("MUSA_ARTIST").ok().or_else(|| {
+            s.lib
+                .artists
+                .iter()
+                .map(|a| a.name.clone())
+                .find(|name| s.artists.get(name).is_some())
+        });
+        if std::env::var_os("MUSA_PLAYING").is_some() {
+            s.go(Nav::Songs);
+            s.play_track(2);
+        }
         if let Some(name) = name {
             s.go(Nav::Artist(name));
         }

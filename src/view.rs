@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
-    Align, Anim, Color, Cursor, Cx, Drag, El, ElementShader, GrowthSpec, Icon, Key, Live, Phase,
-    ScrollPos, ScrollSpec, ShaderSpec, SurfaceFit, col, el, icon, row, text, text_input,
+    Align, Anim, Color, Cursor, Cx, Drag, El, GrowthSpec, Icon, Key, Live, Phase, ScrollPos,
+    ScrollSpec, SurfaceFit, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, SortableItem, SortableList};
 
@@ -1632,14 +1632,11 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
     let picture_h = hero_h + 200.0;
     let blur = Live::new(0.0_f32);
     let sink = Live::new(0.0_f32);
-    // Pulled down past the top, the picture grows to fill what the page uncovers.
-    let zoom = Live::new(1.0_f32);
     let mut picture = el()
         .key("artist-hero")
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(picture_h)
-        .fill(t.bg_window)
-        .live_scale(&zoom);
+        .fill(t.bg_window);
     let still = STILL.load(Ordering::Relaxed);
     let whole = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let layer = |size: Size| {
@@ -1655,26 +1652,24 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
                 .opacity(opacity),
         )
     };
-    // `blur-hero`: two copies of the picture, blurred once when it was downloaded, lie over
-    // the sharp one. Each shows from a point down the picture, the heavier one lower.
-    let veil = |size: Size, from: f32, to: f32| {
-        let fade = ElementShader::new(ShaderSpec::new(include_str!("shaders/fade_down.wgsl")))
-            .uniform_f32(from)
-            .uniform_f32(to)
-            .live_f32(&blur);
-        Some(whole().shader(fade).child(layer(size)?))
-    };
-    if let Some(sharp) = layer(Size::Hero) {
-        picture = picture.child(sharp);
-    }
-    for veil in [
-        veil(Size::HeroSoft, 0.22, 0.48),
-        veil(Size::HeroBlur, 0.40, 0.78),
+    // `blur-hero`: copies of the picture, blurred once when it was downloaded, lie over the
+    // sharp one as plain images. Two fade in down the picture, the heavier one lower. The
+    // third is all blur and shows as the page scrolls.
+    for copy in [
+        layer(Size::Hero),
+        layer(Size::HeroSoft),
+        layer(Size::HeroBlur),
+        // The fade is on the image itself: a fading group would cost a pass of its own.
+        s.art.get(&page.artwork, Size::HeroFull).map(|image| {
+            whole()
+                .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                .live_opacity(&blur)
+        }),
     ]
     .into_iter()
     .flatten()
     {
-        picture = picture.child(veil);
+        picture = picture.child(copy);
     }
     let picture = picture
         // The lower part darkens into the window, so the page reads over it.
@@ -1688,14 +1683,8 @@ fn artist_page(s: &State, look: Look, content_w: f32) -> El {
                 .live_opacity(&sink),
         );
     let backdrop = Backdrop {
-        // Clipped to the content area: the stretched picture never covers the sidebar.
-        el: el()
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .clip_rounded(0.0)
-            .child(picture),
+        el: picture,
         scrolled: Box::new(move |y: f32| {
-            // It grows from its middle, so twice the pull keeps its bottom on the page.
-            zoom.set(1.0 + 2.0 * (-y).max(0.0) / picture_h);
             // The blur is whole a third of the way up the picture.
             let k = (y / (hero_h * 0.35)).clamp(0.0, 1.0);
             blur.set(k);

@@ -28,6 +28,18 @@ pub enum Size {
     HeroSoft,
     /// The hero picture, heavily blurred. Made the same way.
     HeroBlur,
+    /// The heavy blur over all of the picture, for when the page has scrolled.
+    HeroFull,
+}
+
+/// How a blurred copy of a picture is made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Blur {
+    /// The Gaussian's sigma as a fraction of the picture's width.
+    sigma: f32,
+    /// Where down the picture the copy starts to show and where it shows in full, as
+    /// fractions of its height. It is clear above. None shows all of it.
+    fade: Option<(f32, f32)>,
 }
 
 impl Size {
@@ -38,17 +50,20 @@ impl Size {
             Self::Tile => 400,
             Self::Hero => 1400,
             Self::HeroSoft => 512,
-            Self::HeroBlur => 256,
+            Self::HeroBlur | Self::HeroFull => 256,
         }
     }
 
-    /// For a blurred copy: the Gaussian's sigma as a fraction of the picture's width. The
-    /// copies are small, so stretching them over the page costs the GPU nothing and the
-    /// blur is already in the pixels.
-    fn blur(self) -> Option<f32> {
+    /// For a blurred copy, how it is made. The copies are small and the blur and the fade are
+    /// already in their pixels, so laying them over the sharp picture is three plain images:
+    /// the GPU does no blurring and no extra passes. The fades suit the middle band of a
+    /// square picture, which is what an artist page shows.
+    fn blur(self) -> Option<Blur> {
+        let blur = |sigma, fade| Some(Blur { sigma, fade });
         match self {
-            Self::HeroSoft => Some(0.006),
-            Self::HeroBlur => Some(0.045),
+            Self::HeroSoft => blur(0.006, Some((0.35, 0.49))),
+            Self::HeroBlur => blur(0.045, Some((0.45, 0.65))),
+            Self::HeroFull => blur(0.045, None),
             _ => None,
         }
     }
@@ -83,7 +98,7 @@ struct Job {
     url: String,
     path: PathBuf,
     /// For a blurred copy: the file it is made from, which `url` downloads, and the sigma.
-    from: Option<(PathBuf, f32)>,
+    from: Option<(PathBuf, Blur)>,
 }
 
 /// Called on a worker thread once the file for `key` is on disk, or failed to get there.
@@ -104,7 +119,7 @@ struct Jobs {
 }
 
 impl Jobs {
-    fn push(&mut self, key: Key, url: String, path: PathBuf, from: Option<(PathBuf, f32)>) {
+    fn push(&mut self, key: Key, url: String, path: PathBuf, from: Option<(PathBuf, Blur)>) {
         let now = std::time::Instant::now();
         if self
             .last_request
@@ -230,16 +245,18 @@ impl Art {
         let file = |px: u32| self.dir.join(format!("{:016x}-{px}", key.0));
         let job = match size.blur() {
             // A blurred copy comes from the hero file, downloaded first if it isn't there.
-            Some(sigma) => (
+            Some(blur) => (
                 artwork_url(url, Size::Hero.px()),
-                // The sigma is in the name, so changing it makes new files.
+                // The recipe is in the name, so changing it makes new files.
                 self.dir.join(format!(
-                    "{:016x}-{}-blur{:.0}.png",
+                    "{:016x}-{}-blur{:.0}-{:.0}-{:.0}.png",
                     key.0,
                     size.px(),
-                    sigma * 1000.0
+                    blur.sigma * 1000.0,
+                    blur.fade.map_or(0.0, |fade| fade.0 * 100.0),
+                    blur.fade.map_or(0.0, |fade| fade.1 * 100.0),
                 )),
-                Some((file(Size::Hero.px()), sigma)),
+                Some((file(Size::Hero.px()), blur)),
             ),
             None => (artwork_url(url, size.px()), file(size.px()), None),
         };
@@ -322,9 +339,9 @@ fn worker(queue: &Queue, landed: &Landed) {
         let cached = job.path.exists();
         let on_disk = cached
             || match &job.from {
-                Some((source, sigma)) => {
+                Some((source, blur)) => {
                     (source.exists() || download(&agent, &job.url, source).is_some())
-                        && blurred(source, &job.path, job.key.1.px(), *sigma).is_some()
+                        && blurred(source, &job.path, job.key.1.px(), *blur).is_some()
                 }
                 None => download(&agent, &job.url, &job.path).is_some(),
             };
@@ -334,15 +351,23 @@ fn worker(queue: &Queue, landed: &Landed) {
 
 /// Writes a small, Gaussian-blurred copy of the picture at `source` to `path`. Runs on an
 /// artwork worker, once per picture.
-fn blurred(source: &std::path::Path, path: &std::path::Path, px: u32, sigma: f32) -> Option<()> {
+fn blurred(source: &std::path::Path, path: &std::path::Path, px: u32, blur: Blur) -> Option<()> {
     let picture = image::ImageReader::open(source)
         .ok()?
         .with_guessed_format()
         .ok()?
         .decode()
         .ok()?;
-    let small = picture.thumbnail(px, px).to_rgb8();
-    let soft = image::imageops::blur(&small, sigma * small.width() as f32);
+    let small = picture.thumbnail(px, px).to_rgba8();
+    let mut soft = image::imageops::blur(&small, blur.sigma * small.width() as f32);
+    let height = soft.height().max(2) as f32 - 1.0;
+    for (_, y, pixel) in soft.enumerate_pixels_mut() {
+        let shown = blur.fade.map_or(1.0, |(from, to)| {
+            let t = ((y as f32 / height - from) / (to - from).max(0.001)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        });
+        pixel.0[3] = (shown * 255.0).round() as u8;
+    }
     let partial = path.with_extension("part");
     soft.save_with_format(&partial, image::ImageFormat::Png)
         .ok()?;

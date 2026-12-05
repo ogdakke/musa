@@ -84,9 +84,9 @@ Where the app differs because the user asked:
 - No rubber banding yet. Rune only stretches scroll views in its synthesized trackpad mode,
   whose curve can't be set from the app. Turning it on also delayed page swipes.
 - The artist picture stays behind the page and blurs progressively. An artwork worker makes
-  two small blurred copies once and keeps them on disk (`src/art.rs`). The page lays them
-  over the sharp picture with `src/shaders/fade_down.wgsl`, one texture read per pixel.
-  Scrolling shows all of both.
+  small blurred copies once, with their fade down the picture in the pixels, and keeps them
+  on disk (`src/art.rs`). The page lays them over the sharp picture as plain images: no
+  shader and no extra pass. Scrolling fades in one that is all blur.
 - A top bar over the content drags the window and holds Back, Forward, the sort button and
   the filter. It is clear at rest and frosts over once the page scrolls. Column headings
   scroll with the page.
