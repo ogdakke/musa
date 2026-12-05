@@ -3,7 +3,8 @@
 A native macOS Apple Music client built on [Rune](https://github.com/anomalyco/rune). See
 [PLAN.md](PLAN.md).
 
-Today it does one thing: connects to your Apple Music account through MusicKit.
+Today it browses your library: recently added, artists, albums, songs, playlists and search,
+drawn from a local cache. It doesn't play music yet.
 
 ## Run
 
@@ -27,9 +28,18 @@ the consent dialog. `--auth-request` also asks for consent and fetches the user 
 
 `cargo run` works for UI work, but MusicKit refuses tokens outside the signed bundle.
 
+## Install
+
+```sh
+scripts/install    # release build to /Applications/Musa.app, then opens it
+```
+
 ## Develop
 
 ```sh
 cargo test
+cargo bench                                  # the speed budgets, on 50,000 made-up songs
+target/debug/musa --snap out.png --scene songs   # a screenshot without opening a window
+scripts/api '/v1/me/library/songs?limit=2'  # one API request with the bundle's tokens
 rune dev    # hot reload for src/view.rs
 ```

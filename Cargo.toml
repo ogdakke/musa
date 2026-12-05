@@ -36,3 +36,7 @@ opt-level = 3
 
 [profile.rune-hot.package.fdeflate]
 opt-level = 3
+
+[[bench]]
+name = "budgets"
+harness = false
