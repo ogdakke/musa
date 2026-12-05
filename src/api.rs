@@ -451,6 +451,101 @@ impl Client {
             .collect())
     }
 
+    /// A whole album from the catalogue with all its tracks, in one request. `id` is a
+    /// library album id ("l.…") or a catalogue id. An album the catalogue lacks comes back
+    /// with no tracks.
+    pub fn full_album(&self, id: &str) -> Result<crate::albums::Full, Error> {
+        #[derive(Deserialize)]
+        struct Track {
+            id: String,
+            #[serde(rename = "type", default)]
+            kind: String,
+            attributes: Option<SongAttrs>,
+        }
+        #[derive(Deserialize)]
+        struct Tracks {
+            #[serde(default)]
+            data: Vec<Track>,
+        }
+        #[derive(Deserialize)]
+        struct Rel {
+            tracks: Option<Tracks>,
+        }
+        #[derive(Deserialize)]
+        struct Album {
+            id: String,
+            attributes: Option<AlbumAttrs>,
+            relationships: Option<Rel>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            data: Vec<Album>,
+        }
+        let path = if id.starts_with("l.") {
+            format!("/v1/me/library/albums/{id}/catalog?include=tracks")
+        } else {
+            format!(
+                "/v1/catalog/{}/albums/{id}?include=tracks",
+                self.storefront()?
+            )
+        };
+        let body = match self.get(&path) {
+            Ok(body) => body,
+            Err(Error::Status(404, _)) => return Ok(crate::albums::Full::default()),
+            Err(err) => return Err(err),
+        };
+        let body: Body = serde_json::from_str(&body).map_err(|e| Error::Decode(e.to_string()))?;
+        let Some(found) = body.data.into_iter().next() else {
+            return Ok(crate::albums::Full::default());
+        };
+        let attrs = found.attributes.unwrap_or_default();
+        let album_id = found.id;
+        let tracks = found
+            .relationships
+            .and_then(|rel| rel.tracks)
+            .map(|tracks| tracks.data)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|track| track.kind == "songs")
+            .filter_map(|track| {
+                song(Resource {
+                    id: track.id,
+                    attributes: track.attributes,
+                    relationships: None,
+                })
+            })
+            .map(|mut song| {
+                song.catalog_id.clone_from(&song.id);
+                song.album_id.clone_from(&album_id);
+                song
+            })
+            .collect();
+        Ok(crate::albums::Full {
+            item: Item {
+                kind: Kind::Album,
+                id: album_id,
+                name: attrs.name,
+                by: attrs.artist_name,
+                artwork: attrs.artwork.url,
+            },
+            genre: first(attrs.genre_names),
+            release_date: attrs.release_date,
+            tracks,
+        })
+    }
+
+    /// The catalogue album a catalogue song is on.
+    pub fn album_of_song(&self, song_id: &str) -> Result<Option<String>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/songs/{song_id}/albums?limit=1",
+            self.storefront()?
+        );
+        let page: Page<AlbumAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page.data.into_iter().next().map(|album| album.id))
+    }
+
     pub fn library_songs(&self) -> Result<Vec<Song>, Error> {
         self.all("/v1/me/library/songs", "&include=albums", song)
     }

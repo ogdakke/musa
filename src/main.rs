@@ -242,6 +242,7 @@ fn main() {
             musa::player::Player::silent()
         },
         home: musa::home::Home::load(&musa::home::Home::default_path()),
+        albums: musa::albums::Albums::load(&musa::albums::Albums::default_path()),
     });
     let fallback = || musa::Boot {
         lib: Library::default(),
@@ -249,6 +250,7 @@ fn main() {
         prefs: musa::prefs::Prefs::in_memory(),
         player: musa::player::Player::silent(),
         home: musa::home::Home::default(),
+        albums: musa::albums::Albums::default(),
     };
     let app = musa::app(
         move || boot.join().unwrap_or_else(|_| fallback()),

@@ -140,6 +140,7 @@ fn main() {
             prefs: musa::prefs::Prefs::in_memory(),
             player: musa::player::Player::silent(),
             home: musa::home::Home::default(),
+            albums: musa::albums::Albums::default(),
         },
         dir,
     )

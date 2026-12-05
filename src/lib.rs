@@ -1,5 +1,6 @@
 //! Musa, a native Apple Music client. See PLAN.md.
 
+pub mod albums;
 pub mod api;
 pub mod art;
 pub mod home;
@@ -67,6 +68,8 @@ pub enum Tracks {
     Playlist { id: String, order: Vec<u32> },
     /// Indices into the tracks of an album or playlist from Home.
     Remote { id: String, order: Vec<u32> },
+    /// Indices into `album_tracks`: a library album shown whole.
+    Album { order: Vec<u32> },
 }
 
 /// What a right-click menu acts on.
@@ -106,6 +109,18 @@ pub struct State {
     pub account: Account,
     pub lib: Library,
     pub home: home::Home,
+    /// Whole albums from the catalogue, by library or catalogue id.
+    pub albums: albums::Albums,
+    /// The tracks of the album page on screen, when the whole album is known.
+    pub album_tracks: Vec<Song>,
+    /// Albums asked of Apple Music this run, so none is asked twice.
+    album_asked: std::collections::HashSet<String>,
+    /// Where Back and Forward lead.
+    pub back: Vec<Nav>,
+    pub forward: Vec<Nav>,
+    /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
+    /// it already turned the page.
+    swipe: (f32, f32, bool),
     pub nav: Nav,
     pub search: TextEdit,
     /// Narrows the list on screen. Cleared on leaving the view.
@@ -159,6 +174,7 @@ impl State {
             prefs,
             player,
             home,
+            albums,
         } = boot;
         let account = match auth {
             AuthStatus::Authorized => Account::Connected,
@@ -168,6 +184,12 @@ impl State {
             account,
             lib,
             home,
+            albums,
+            album_tracks: Vec::new(),
+            album_asked: Default::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            swipe: (0.0, 0.0, false),
             nav: Nav::RecentlyAdded,
             search: TextEdit::new(""),
             filter: TextEdit::new(""),
@@ -206,6 +228,160 @@ impl State {
 
     /// Opens `nav`, leaving search and any filter.
     pub fn go(&mut self, nav: Nav) {
+        if nav != self.nav {
+            self.back.push(self.nav.clone());
+            // Bounded: only the last hundred places are kept.
+            if self.back.len() > 100 {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.show(nav);
+    }
+
+    /// Back to the place before this one.
+    pub fn go_back(&mut self) {
+        if let Some(nav) = self.back.pop() {
+            self.forward.push(self.nav.clone());
+            self.show(nav);
+        }
+    }
+
+    /// Forward again after going back.
+    pub fn go_forward(&mut self) {
+        if let Some(nav) = self.forward.pop() {
+            self.back.push(self.nav.clone());
+            self.show(nav);
+        }
+    }
+
+    /// A two-finger scroll over the page. A sideways swipe goes back or forward, once per
+    /// gesture. Says whether it took the scroll.
+    pub fn swipe(&mut self, e: &rune::WheelEvent) -> bool {
+        if e.phase == rune::GesturePhase::Began {
+            self.swipe = (0.0, 0.0, false);
+        }
+        if e.momentum || !e.precise {
+            return false;
+        }
+        self.swipe.0 += e.dx;
+        self.swipe.1 += e.dy.abs();
+        if self.swipe.0.abs() < 2.0 * self.swipe.1 {
+            return false;
+        }
+        if !self.swipe.2 && self.swipe.0.abs() > 60.0 {
+            self.swipe.2 = true;
+            // Fingers moving right pull the previous page in.
+            if self.swipe.0 > 0.0 {
+                self.go_back();
+            } else {
+                self.go_forward();
+            }
+        }
+        true
+    }
+
+    /// An album or a playlist of the catalogue, from Home or fetched for its page.
+    pub fn remote_item(&self, id: &str) -> Option<&home::Item> {
+        self.home
+            .item(id)
+            .or_else(|| self.albums.get(id).map(|full| &full.item))
+    }
+
+    pub fn remote_tracks(&self, id: &str) -> &[Song] {
+        match self.home.tracks_of(id) {
+            [] => self
+                .albums
+                .get(id)
+                .map_or(&[], |full| full.tracks.as_slice()),
+            tracks => tracks,
+        }
+    }
+
+    /// Asks Apple Music for the whole album on screen, unless it is here already. The page
+    /// shows the library's songs until the rest arrives.
+    fn want_album(&mut self) {
+        let Nav::Album(id) = &self.nav else { return };
+        if !self.online || self.albums.knows(id) || !self.album_asked.insert(id.clone()) {
+            return;
+        }
+        let (id, handle) = (id.clone(), self.handle.clone());
+        let _ = rune::task::spawn("album", move || {
+            let Ok(full) = catalog_client().full_album(&id) else {
+                return;
+            };
+            albums::store(
+                &albums::Albums::default_path(),
+                &[(id.clone(), full.clone())],
+            );
+            handle.update(move |s, _| {
+                s.albums.insert(&id, full);
+                if s.nav == Nav::Album(id) {
+                    let selected = s
+                        .selected
+                        .and_then(|row| s.track(row))
+                        .map(|song| song.id.clone());
+                    s.refresh();
+                    // The same song stays selected in the longer list.
+                    s.selected = selected.and_then(|id| {
+                        (0..s.track_count()).find(|&i| s.track(i).is_some_and(|song| song.id == id))
+                    });
+                }
+            });
+        });
+    }
+
+    /// "Go to Album": the whole album a song is on, wherever the song came from.
+    pub fn go_to_album(&mut self, song: &Song) {
+        if song.album_id.is_empty() && !song.id.starts_with("i.") {
+            // A search result doesn't say which album it is on. Ask, then go.
+            return self.open_catalog_album(None, song.id.clone());
+        }
+        if song.album_id.is_empty() {
+            return;
+        }
+        if song.id.starts_with("i.") || self.lib.album(&song.album_id).is_some() {
+            return self.go(Nav::Album(song.album_id.clone()));
+        }
+        if self.remote_item(&song.album_id).is_some() {
+            return self.go(Nav::Remote(song.album_id.clone()));
+        }
+        self.open_catalog_album(Some(song.album_id.clone()), song.id.clone());
+    }
+
+    /// Fetches a catalogue album and opens it. This is the one page that waits on the
+    /// network: there is nothing to draw before the answer.
+    fn open_catalog_album(&mut self, album: Option<String>, song: String) {
+        use std::sync::atomic::Ordering;
+        if !self.online {
+            return;
+        }
+        let seq = self.search_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let (latest, handle) = (self.search_seq.clone(), self.handle.clone());
+        let _ = rune::task::spawn("album", move || {
+            let client = catalog_client();
+            let Some(id) = album.or_else(|| client.album_of_song(&song).ok().flatten()) else {
+                return;
+            };
+            let Ok(full) = client.full_album(&id) else {
+                return;
+            };
+            albums::store(
+                &albums::Albums::default_path(),
+                &[(id.clone(), full.clone())],
+            );
+            handle.update(move |s, _| {
+                s.albums.insert(&id, full);
+                // Only if the user hasn't searched or asked for another album since.
+                if latest.load(Ordering::Relaxed) == seq && s.remote_item(&id).is_some() {
+                    s.go(Nav::Remote(id));
+                }
+            });
+        });
+    }
+
+    /// Shows `nav` without touching the history.
+    fn show(&mut self, nav: Nav) {
         self.nav = nav;
         self.search = TextEdit::new("");
         self.catalog.clear();
@@ -215,6 +391,7 @@ impl State {
         self.list_active = false;
         self.side_active = false;
         self.refresh();
+        self.want_album();
     }
 
     /// The name the track list on screen keeps its sort under.
@@ -302,6 +479,21 @@ impl State {
     /// Recomputes what the main pane lists from the library, `nav`, the search and filter text
     /// and the saved sort.
     pub fn refresh(&mut self) {
+        // An album page lists the whole album once Apple Music's list of it is here.
+        self.album_tracks = match (self.query(), &self.nav) {
+            (None, Nav::Album(id)) => self.albums.get(id).map(|full| {
+                let mine: Vec<&Song> = self
+                    .lib
+                    .album_songs(id)
+                    .iter()
+                    .filter_map(|&i| self.lib.songs.get(i as usize))
+                    .collect();
+                albums::merge(full, &mine)
+            }),
+            _ => None,
+        }
+        .unwrap_or_default();
+        let whole = !self.album_tracks.is_empty();
         let lib = &self.lib;
         let all = |n: usize| (0..n as u32).collect::<Vec<u32>>();
         let words = library::words(&self.filter.text);
@@ -316,6 +508,15 @@ impl State {
         self.tracks = match (self.query(), &self.nav) {
             (Some(query), _) => songs(lib.search(query)),
             (None, Nav::Songs) => songs(all(lib.songs.len())),
+            (None, Nav::Album(_)) if whole => {
+                let tracks = &self.album_tracks;
+                let mut order = all(tracks.len());
+                order.retain(|&i| library::song_matches(&tracks[i as usize], &words));
+                if let Some(sort) = sort {
+                    library::sort_tracks(&mut order, tracks, sort);
+                }
+                Tracks::Album { order }
+            }
             (None, Nav::Album(id)) => songs(lib.album_songs(id).to_vec()),
             (None, Nav::Playlist(id)) => {
                 let tracks = lib.playlist_tracks.get(id).map_or(&[][..], Vec::as_slice);
@@ -330,7 +531,7 @@ impl State {
                 }
             }
             (None, Nav::Remote(id)) => {
-                let tracks = self.home.tracks_of(id);
+                let tracks = self.remote_tracks(id);
                 let mut order = all(tracks.len());
                 order.retain(|&i| library::song_matches(&tracks[i as usize], &words));
                 if let Some(sort) = sort {
@@ -366,7 +567,9 @@ impl State {
     pub fn track_count(&self) -> usize {
         match &self.tracks {
             Tracks::Songs(indices) => indices.len(),
-            Tracks::Playlist { order, .. } | Tracks::Remote { order, .. } => order.len(),
+            Tracks::Playlist { order, .. }
+            | Tracks::Remote { order, .. }
+            | Tracks::Album { order } => order.len(),
         }
     }
 
@@ -375,7 +578,7 @@ impl State {
         match &self.tracks {
             Tracks::Songs(indices) => indices.get(i).map_or("", |&song| self.lib.song_added(song)),
             // Apple gives no date for a playlist track.
-            Tracks::Playlist { .. } | Tracks::Remote { .. } => "",
+            Tracks::Playlist { .. } | Tracks::Remote { .. } | Tracks::Album { .. } => "",
         }
     }
 
@@ -387,7 +590,8 @@ impl State {
                 .playlist_tracks
                 .get(id)?
                 .get(*order.get(i)? as usize),
-            Tracks::Remote { id, order } => self.home.tracks_of(id).get(*order.get(i)? as usize),
+            Tracks::Remote { id, order } => self.remote_tracks(id).get(*order.get(i)? as usize),
+            Tracks::Album { order } => self.album_tracks.get(*order.get(i)? as usize),
         }
     }
 
@@ -396,7 +600,7 @@ impl State {
         match target {
             Target::Track(i) => self.track(*i).cloned().into_iter().collect(),
             Target::Catalog(i) => self.catalog.get(*i).cloned().into_iter().collect(),
-            Target::Remote(id) => self.home.tracks_of(id).to_vec(),
+            Target::Remote(id) => self.remote_tracks(id).to_vec(),
             Target::Playing => self.player.current().cloned().into_iter().collect(),
             Target::Playlist(id) => self
                 .lib
@@ -468,7 +672,7 @@ impl State {
         self.prefs.playing_from.as_ref().filter(|nav| match nav {
             Nav::Album(id) => self.lib.album(id).is_some(),
             Nav::Playlist(id) => self.lib.playlist(id).is_some(),
-            Nav::Remote(id) => self.home.item(id).is_some(),
+            Nav::Remote(id) => self.remote_item(id).is_some(),
             _ => true,
         })
     }
@@ -705,6 +909,7 @@ impl State {
     pub fn set_library(&mut self, lib: Library) {
         self.lib = lib;
         self.refresh();
+        self.want_album();
     }
 
     /// Asks for consent if needed, then syncs. Also the retry after a failed sync. The dialog blocks, so this runs on a task thread.
@@ -807,6 +1012,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Text(text) if text == " " && !event.mods.cmd => s.play_pause(),
         Key::Command('f') => tx.focus("search", false),
+        Key::Command('[') => s.go_back(),
+        Key::Command(']') => s.go_forward(),
         Key::Escape => {
             let searching = s.query().is_some();
             s.search = TextEdit::new("");
@@ -855,6 +1062,7 @@ pub struct Boot {
     pub prefs: Prefs,
     pub player: Player,
     pub home: home::Home,
+    pub albums: albums::Albums,
 }
 
 /// The app, drawing `boot()`'s library. `boot` runs once, before the first frame.
@@ -923,5 +1131,61 @@ fn run_sync(handle: &AppHandle<State>) -> Result<(), sync::SyncError> {
             }
         });
     }
+    fill_albums(handle, &client);
     Ok(())
+}
+
+/// Fetches the whole of every library album that isn't cached yet, a few at a time, so album
+/// pages open complete. Stops at the first failure and carries on at the next sync.
+fn fill_albums(handle: &AppHandle<State>, client: &api::Client) {
+    let path = albums::Albums::default_path();
+    let have = albums::Albums::load(&path);
+    let Ok(store) = store::Store::open(&sync::cache_path()) else {
+        return;
+    };
+    let Ok(lib) = sync::load_library(&store) else {
+        return;
+    };
+    let missing: Vec<&str> = lib
+        .albums
+        .iter()
+        .map(|album| album.id.as_str())
+        .filter(|id| !have.knows(id))
+        .collect();
+    for batch in missing.chunks(24) {
+        let mut fetched: Vec<(String, albums::Full)> = Vec::new();
+        let mut failed = false;
+        for group in batch.chunks(4) {
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = group
+                    .iter()
+                    .map(|id| scope.spawn(move || client.full_album(id)))
+                    .collect();
+                jobs.into_iter().map(|job| job.join().ok()).collect()
+            });
+            for (id, result) in group.iter().zip(results) {
+                match result {
+                    Some(Ok(full)) => fetched.push(((*id).to_owned(), full)),
+                    _ => failed = true,
+                }
+            }
+        }
+        if !fetched.is_empty() {
+            albums::store(&path, &fetched);
+            handle.update(move |s, _| {
+                let on_screen = fetched
+                    .iter()
+                    .any(|(id, _)| s.nav == Nav::Album(id.clone()));
+                for (id, full) in fetched {
+                    s.albums.insert(&id, full);
+                }
+                if on_screen {
+                    s.refresh();
+                }
+            });
+        }
+        if failed {
+            return;
+        }
+    }
 }

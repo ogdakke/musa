@@ -166,6 +166,28 @@ const BAR_H: f32 = 52.0;
 const PLAYER_H: f32 = 56.0;
 const PLAYER_GAP: f32 = space::S4;
 
+/// Back or Forward in the top bar. Disabled with nowhere to go.
+fn nav_button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    on: bool,
+    go: fn(&mut State),
+) -> El {
+    let state = if on { Btn::Normal } else { Btn::Disabled };
+    let button = icon_button(t, key, label, glyph, state, false);
+    if !on {
+        return button;
+    }
+    button
+        .press_on_down()
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.instant();
+            go(s);
+        })
+}
+
 /// A page: `body` scrolls whole, under a bar along the top of the content area. The bar drags
 /// the window and holds the sort button and the filter, so they stay in reach. It is clear at
 /// rest and frosts over as the page scrolls under it.
@@ -178,6 +200,8 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        // The page starts under the bar.
+        .pt(BAR_H - space::S4)
         // Room to scroll the last row clear of the player.
         .pb(space::S6 + PLAYER_H + PLAYER_GAP)
         .scroll(ScrollSpec {
@@ -207,6 +231,22 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         .center_y()
         .window_drag()
         .child(glass)
+        .child(nav_button(
+            t,
+            "nav-back",
+            "Back",
+            &icons::BACK,
+            !s.back.is_empty(),
+            State::go_back,
+        ))
+        .child(nav_button(
+            t,
+            "nav-forward",
+            "Forward",
+            &icons::FORWARD,
+            !s.forward.is_empty(),
+            State::go_forward,
+        ))
         .child(el().grow(1.0));
     if tools {
         let sortable = s.query().is_some()
@@ -219,7 +259,20 @@ fn shell(s: &State, look: Look, key: String, body: El, tools: bool) -> El {
         }
         bar = bar.child(filter_field(s, t));
     }
-    col().w_full().grow(1.0).min_h(0.0).child(scroll).child(bar)
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        // A sideways two-finger swipe goes back and forward.
+        .on_wheel(|s: &mut State, e: rune::WheelEvent, tx| {
+            let took = s.swipe(&e);
+            if took {
+                tx.instant();
+            }
+            took
+        })
+        .child(scroll)
+        .child(bar)
 }
 
 /// A square of artwork with its hairline, or the placeholder until the image is ready.
@@ -566,7 +619,9 @@ fn compact(s: &State) -> bool {
     }
     match &s.nav {
         Nav::Album(_) => true,
-        Nav::Remote(id) => s.home.item(id).is_some_and(|item| item.kind == Kind::Album),
+        Nav::Remote(id) => s
+            .remote_item(id)
+            .is_some_and(|item| item.kind == Kind::Album),
         _ => false,
     }
 }
@@ -950,7 +1005,7 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
             )
         }
         Nav::Remote(id) => {
-            let item = s.home.item(id)?;
+            let item = s.remote_item(id)?;
             let what = match item.kind {
                 Kind::Album => "Album",
                 Kind::Playlist => "Playlist",

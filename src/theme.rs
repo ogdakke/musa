@@ -231,6 +231,8 @@ pub mod icons {
         STAR,
         "M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"
     );
+    outline!(BACK, "M10 3 5 8l5 5");
+    outline!(FORWARD, "M6 3l5 5-5 5");
     outline!(QUEUE, "M2 4h12M2 8h12M2 12h8");
     outline!(CLOSE, "M4 4l8 8M12 4l-8 8");
     outline!(UP, "M8 13V3M4 7l4-4 4 4");

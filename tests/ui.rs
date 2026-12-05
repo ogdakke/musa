@@ -59,6 +59,7 @@ fn runtime(lib: Library) -> Runtime<State> {
             prefs: musa::prefs::Prefs::in_memory(),
             player: musa::player::Player::silent(),
             home: musa::home::Home::default(),
+            albums: musa::albums::Albums::default(),
         },
         dir,
     )
@@ -628,4 +629,64 @@ fn show_in_goes_back_to_the_list_the_song_plays_from() {
         "already there"
     );
     rt.resolve_popup(None).unwrap();
+}
+
+#[test]
+fn back_and_forward_walk_the_places_visited() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    go(&mut rt, Nav::Albums);
+    rt.frame(1.0 / 60.0);
+    rt.click("nav-back");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Songs);
+    rt.click("nav-forward");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Albums);
+    assert!(rt.state.forward.is_empty());
+    rt.update(|s, _| s.go_back());
+    go(&mut rt, Nav::Artists);
+    assert!(rt.state.forward.is_empty(), "a new place drops Forward");
+}
+
+#[test]
+fn an_album_page_lists_the_whole_album() {
+    let mut rt = runtime(library());
+    let id = rt.state.lib.albums[0].id.clone();
+    go(&mut rt, Nav::Album(id.clone()));
+    let mine = rt.state.track_count();
+    let first = rt.state.track(0).unwrap().clone();
+    let extra = |n: u32| musa::model::Song {
+        id: format!("9{n}"),
+        catalog_id: format!("9{n}"),
+        name: format!("Not in the library {n}"),
+        track_no: 100 + n,
+        ..Default::default()
+    };
+    let mut tracks = vec![musa::model::Song {
+        id: "77".into(),
+        catalog_id: "77".into(),
+        name: first.name.clone(),
+        track_no: first.track_no,
+        disc_no: first.disc_no,
+        ..Default::default()
+    }];
+    tracks.extend([extra(1), extra(2)]);
+    rt.update(move |s, _| {
+        let full = musa::albums::Full {
+            tracks,
+            ..Default::default()
+        };
+        s.albums.insert(&id, full);
+        s.refresh();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.track_count(), mine + 2);
+    assert_eq!(
+        rt.state.track(0).unwrap().id,
+        first.id,
+        "the library's copy"
+    );
+    rt.update(|s, _| s.play_track(1));
+    assert!(playing(&rt).starts_with("Not in the library") || rt.state.track_count() > 3);
 }

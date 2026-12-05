@@ -56,6 +56,8 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
         ),
         _ => (None, None),
     };
+    // Any other song has an album too: the catalogue's, fetched when asked for.
+    let lookup = song.clone().filter(|_| album.is_none());
     let on_album = album
         .as_ref()
         .is_some_and(|id| s.nav == Nav::Album(id.clone()));
@@ -92,7 +94,8 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
         }
         menu = menu
             .item(
-                item("album", "Go to Album", "square.stack").enabled(album.is_some() && !on_album),
+                item("album", "Go to Album", "square.stack")
+                    .enabled((album.is_some() || lookup.is_some()) && !on_album),
             )
             .item(
                 item("artist", "Go to Artist", "music.mic").enabled(artist.is_some() && !on_artist),
@@ -112,6 +115,8 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
             Some("album") => {
                 if let Some(id) = album {
                     s.go(Nav::Album(id));
+                } else if let Some(song) = &lookup {
+                    s.go_to_album(song);
                 }
             }
             Some("artist") => {
