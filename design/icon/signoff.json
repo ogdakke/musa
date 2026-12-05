@@ -1,0 +1,42 @@
+{
+  "presetId": "wave",
+  "signedOffAt": "2026-12-05T22:11:14.605Z",
+  "glass": {
+    "glyph": true,
+    "shadow": "neutral",
+    "specular": true,
+    "translucency": 0
+  },
+  "glyph": "wave",
+  "id": "wave",
+  "ink": {
+    "dark": "#ffffff",
+    "light": "#ffffff"
+  },
+  "metal": {
+    "angle": 26,
+    "contour": 0.66,
+    "distortion": 0.48,
+    "frame": 16.45,
+    "repetition": 3.6,
+    "shiftBlue": 0.3,
+    "shiftRed": 0.3,
+    "softness": 0.79,
+    "tint": "#ffffff",
+    "tintAmount": 0
+  },
+  "mode": "glyph",
+  "name": "Liquid Wave",
+  "size": 1,
+  "tile": {
+    "dark": [
+      "#141417",
+      "#000000"
+    ],
+    "light": [
+      "#1f1f24",
+      "#050507"
+    ]
+  },
+  "y": 0
+}
