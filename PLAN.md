@@ -3,8 +3,42 @@
 Musa is a native macOS Apple Music client. Rune draws the UI, Rust talks to the Apple Music
 API, and a small Swift shim over MusicKit handles sign-in and playback.
 
-The goal is speed. Launch to a usable library in under a second, scroll 50k songs without a
-dropped frame, search the local library as you type.
+## Speed is the product
+
+Musa should be the fastest Apple Music client there is. Every decision gets judged on that
+while building, not in a tuning pass at the end.
+
+**Cache everything.** Library, playlists, albums, songs, artwork and API responses all live on
+disk. Every screen draws from local data. No view waits on the network to draw. A cold launch
+shows the real library from the cache, and the network refresh runs behind it.
+
+**Prefetch.** Load what the user is likely to open next before they open it. Playlist and album
+contents for what's on screen, artwork for rows about to scroll into view.
+
+**Benchmark everything.** Each of these gets a benchmark and a budget, and a regression is a
+bug.
+
+| What | Budget |
+| --- | --- |
+| Cold launch to the library on screen, from cache | under 300 ms |
+| Switching views in the sidebar | one frame |
+| Scrolling 50k songs | no dropped frames at the display's refresh rate |
+| Library search, per keystroke | under 10 ms |
+| Opening a cached playlist or album | one frame |
+| Artwork for a visible tile, from disk cache | under 50 ms |
+
+The numbers are my first proposal. Tighten or loosen them once milestone 1 gives real
+measurements. Rune's `rune-perf` records frame timings, and its headless `Runtime` lets tests
+time view builds without a window.
+
+## The UI is familiar
+
+Nothing new in layout. Someone coming from Apple Music should know where everything is.
+
+- A sidebar with pins, the library sections (recently added, artists, albums, songs and the
+  rest) and playlists.
+- A playlist view.
+- Artwork throughout.
 
 ## How sign-in works
 
@@ -116,7 +150,8 @@ scripts/bundle   builds and signs target/Musa.app
    signing our own developer token with a MusicKit key and getting the user token from
    `SKCloudServiceController`.
 1. **Library, read only.** API client, SQLite sync, sidebar, songs table, albums grid with
-   artwork, album and playlist pages, local search.
+   artwork, album and playlist pages, local search. The benchmark suite starts here, with the
+   first screen.
 2. **Playback.** Player shim, queue, transport bar, Now Playing, media keys, play from any list.
 3. **Catalog.** Catalog search, artist and album pages, recommendations, recently played.
 4. **Writes.** Add to library, favorites, ratings, create playlists and add tracks.
