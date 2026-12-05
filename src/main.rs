@@ -288,6 +288,59 @@ fn storefront(tokens: &musickit::Tokens) -> Result<(u16, String), ureq::Error> {
     ))
 }
 
+/// Runs a list of API requests in order, one at a time. `plan` is JSON Lines, each line
+/// `{"id": "...", "method": "POST", "path": "/v1/...", "body": {...}?, "wait_ms": 1500?}`.
+/// The id of every request that succeeds is appended to `done`, and ids already there are
+/// skipped, so an interrupted run picks up where it stopped. Stops at the first failure.
+fn batch_cli(plan: &str, done: &str) {
+    use std::io::Write;
+    #[derive(serde::Deserialize)]
+    struct Step {
+        id: String,
+        method: String,
+        path: String,
+        body: Option<serde_json::Value>,
+        wait_ms: Option<u64>,
+    }
+    let finished: std::collections::HashSet<String> = std::fs::read_to_string(done)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let steps: Vec<Step> = match std::fs::read_to_string(plan) {
+        Ok(text) => match text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect()
+        {
+            Ok(steps) => steps,
+            Err(err) => return println!("FAILED: bad plan: {err}"),
+        },
+        Err(err) => return println!("FAILED: {plan}: {err}"),
+    };
+    let mut log = match std::fs::OpenOptions::new().create(true).append(true).open(done) {
+        Ok(file) => file,
+        Err(err) => return println!("FAILED: {done}: {err}"),
+    };
+    let client = api::Client::new();
+    let total = steps.len();
+    for (n, step) in steps.iter().enumerate() {
+        if finished.contains(&step.id) {
+            continue;
+        }
+        match client.request(&step.method, &step.path, step.body.as_ref()) {
+            Ok(_) => {
+                let _ = writeln!(log, "{}", step.id);
+                println!("ok {}/{total} {}", n + 1, step.id);
+            }
+            Err(err) => return println!("FAILED at {}: {err}", step.id),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(step.wait_ms.unwrap_or(0)));
+    }
+    println!("DONE {total}");
+}
+
 /// Runs `work` on a thread while the main run loop turns, then exits. MusicKit needs the loop.
 fn cli(work: impl FnOnce() + Send + 'static) -> ! {
     std::thread::spawn(move || {
@@ -342,6 +395,10 @@ fn main() {
         ["--search", term] => {
             let term = term.to_owned();
             cli(move || search_test(&term))
+        }
+        ["--batch", plan, done] => {
+            let (plan, done) = (plan.to_owned(), done.to_owned());
+            cli(move || batch_cli(&plan, &done))
         }
         ["--sync"] => cli(|| {
             if let Err(err) = sync_cli() {

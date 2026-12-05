@@ -81,6 +81,24 @@ impl Client {
         self.send(Method::Get, path, None)
     }
 
+    /// Sends a request named by its HTTP method ("GET", "POST", "PUT" or "DELETE"), for the
+    /// `--batch` development tool.
+    pub fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<String, Error> {
+        let method = match method {
+            "GET" => Method::Get,
+            "POST" => Method::Post,
+            "PUT" => Method::Put,
+            "DELETE" => Method::Delete,
+            other => return Err(Error::Network(format!("unsupported method {other}"))),
+        };
+        self.send(method, path, body)
+    }
+
     /// Sends one request to `path` with an optional JSON body and returns the answer's body,
     /// retrying as [`Client::get`] does.
     fn send(
