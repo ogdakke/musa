@@ -166,23 +166,21 @@ fn title_block(t: &Theme, title: String, under: Option<El>) -> El {
     }
 }
 
-/// A name that is a link. `words` is the text as it reads at rest, `hot` its colour under
-/// the pointer. The link is only as wide as its words, so the space beside them still
-/// belongs to whatever it sits in.
-fn link(key: String, words: El, hot: Color, to: Link) -> El {
-    row()
+/// A name that is a link: `words`, made clickable. One element, only as wide as its words,
+/// so the space beside them still belongs to whatever it sits in. It costs a list row no
+/// more than the text did.
+fn link(key: String, words: El, to: Link) -> El {
+    words
         .key(key)
         .role("link")
         .min_w(0.0)
+        .self_start()
         .cursor(Cursor::Pointer)
-        .hover_group()
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .press_on_down()
         .on_press_tx(move |s: &mut State, tx| {
             tx.instant();
             s.follow(&to);
         })
-        .child(words.min_w(0.0).group_color(hot))
 }
 
 /// The top bar's height: the strip of the content area that drags the window.
@@ -1008,7 +1006,6 @@ fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El 
                 .font(type_::CALLOUT)
                 .color(secondary)
                 .truncate(),
-            primary,
             Link::Artist(song.artist.clone()),
         ));
         line = line
@@ -1028,7 +1025,6 @@ fn song_line(s: &State, t: &Theme, song: &Song, target: Target, i: usize) -> El 
                         .font(type_::BODY)
                         .color(secondary)
                         .truncate(),
-                    primary,
                     Link::AlbumOf(target.clone()),
                 )),
             );
@@ -1139,12 +1135,7 @@ fn hero(s: &State, t: &Theme, dark: bool) -> Option<El> {
             .color(t.accent)
             .truncate();
         // Every artist has a page, in the library or not.
-        words = words.child(row().child(link(
-            "page-artist-link".into(),
-            line,
-            t.text_primary,
-            Link::Artist(name),
-        )));
+        words = words.child(row().child(link("page-artist-link".into(), line, Link::Artist(name))));
     }
     words = words.child(
         text(facts.to_uppercase())
@@ -1378,12 +1369,12 @@ fn tile(s: &State, t: &Theme, tile: Tile, side: f32) -> El {
         .color(t.text_secondary)
         .truncate();
     tile.child(match by {
-        Some(artist) => row().w(side).mt(1.0).child(link(
-            format!("tile-by-{key}"),
-            line,
-            t.text_primary,
-            Link::Artist(artist),
-        )),
+        Some(artist) => {
+            row()
+                .w(side)
+                .mt(1.0)
+                .child(link(format!("tile-by-{key}"), line, Link::Artist(artist)))
+        }
         None => line.w(side).mt(1.0),
     })
 }
@@ -2681,7 +2672,6 @@ fn queue_entry(s: &State, t: &Theme, section: Option<Section>, entry: &crate::qu
                 .font(type_::CALLOUT)
                 .color(t.text_secondary)
                 .truncate(),
-            t.text_primary,
             Link::Artist(song.artist.clone()),
         ));
     let mut line = row()
