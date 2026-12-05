@@ -690,6 +690,81 @@ fn an_album_page_lists_the_whole_album() {
     );
     rt.update(|s, _| s.play_track(1));
     assert!(playing(&rt).starts_with("Not in the library") || rt.state.track_count() > 3);
+    // The album's tile and menu act on the whole album too, not only the library's songs.
+    let whole = rt.state.track_count();
+    go(&mut rt, Nav::Albums);
+    let album = musa::Target::Album(rt.state.lib.albums[0].id.clone());
+    rt.update(move |s, _| s.play(&album));
+    let queue = &rt.state.player.queue;
+    assert_eq!(queue.later.len() + 1, whole, "the whole album is queued");
+}
+
+#[test]
+fn back_from_a_search_result_returns_to_the_results() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    rt.update(|s, _| {
+        s.search = rune::TextEdit::new("song 49");
+        s.search_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    go(&mut rt, Nav::Album("l.4".into()));
+    assert!(rt.state.query().is_none());
+    rt.click("nav-back");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.query(), Some("song 49"));
+    assert_eq!(rt.state.track_count(), 15);
+    rt.click("nav-forward");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav, Nav::Album("l.4".into()));
+    assert!(rt.state.query().is_none());
+}
+
+#[test]
+fn search_finds_artists_albums_and_playlists_by_name() {
+    let mut rt = runtime(library());
+    rt.update(|s, _| {
+        s.search = rune::TextEdit::new("album 4");
+        s.search_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.found.albums.len(),
+        14,
+        "Album 4, 14, 24, 34 and 40 to 49"
+    );
+    assert!(rt.find("found-Albums").is_some());
+    assert!(
+        rt.find("found-Artists").is_none(),
+        "no artist is called that"
+    );
+    rt.update(|s, _| {
+        s.search = rune::TextEdit::new("mix");
+        s.search_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.found.playlists.len(), 1);
+    assert!(
+        rt.find("found-Playlists").is_some(),
+        "a search that matches no song still shows the playlist"
+    );
+}
+
+#[test]
+fn shuffle_starts_anywhere_in_the_list() {
+    let mut rt = runtime(library());
+    go(&mut rt, Nav::Songs);
+    let mut firsts = std::collections::HashSet::new();
+    for _ in 0..20 {
+        rt.update(|s, _| s.play_all(true));
+        firsts.insert(playing(&rt));
+    }
+    assert!(firsts.len() > 1, "not always the first song: {firsts:?}");
+    assert_eq!(
+        rt.state.player.queue.later.len(),
+        499,
+        "every other song follows"
+    );
 }
 
 #[test]

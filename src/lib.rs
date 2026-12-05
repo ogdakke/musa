@@ -125,6 +125,31 @@ pub enum QueueHead {
     History,
 }
 
+/// The most artists, albums or playlists a search shows. Each is a shelf that scrolls sideways.
+pub const FOUND_CAP: usize = 24;
+
+/// Library artists, albums and playlists that match the search.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Found {
+    pub artists: Vec<u32>,
+    pub albums: Vec<u32>,
+    pub playlists: Vec<u32>,
+}
+
+impl Found {
+    pub fn is_empty(&self) -> bool {
+        self.artists.is_empty() && self.albums.is_empty() && self.playlists.is_empty()
+    }
+}
+
+/// One step of Back and Forward: a view, and the search over it if there was one, so Back
+/// from a search result returns to the results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub nav: Nav,
+    pub search: String,
+}
+
 pub struct State {
     pub account: Account,
     pub lib: Library,
@@ -141,8 +166,8 @@ pub struct State {
     /// Albums asked of Apple Music this run, so none is asked twice.
     album_asked: std::collections::HashSet<String>,
     /// Where Back and Forward lead.
-    pub back: Vec<Nav>,
-    pub forward: Vec<Nav>,
+    pub back: Vec<Place>,
+    pub forward: Vec<Place>,
     /// A two-finger swipe in progress: how far it went sideways and up or down, and whether
     /// it already turned the page.
     swipe: (f32, f32, bool),
@@ -164,6 +189,9 @@ pub struct State {
     pub grid: Vec<u32>,
     /// Artist indices the Artists view shows.
     pub artist_rows: Vec<u32>,
+    /// What the search finds in the library besides songs: artist, album and playlist
+    /// indices, each list capped at `FOUND_CAP`.
+    pub found: Found,
     pub prefs: Prefs,
     /// Changes whenever `tracks` or `grid` do. Lists key their contents on it.
     pub rev: u64,
@@ -240,6 +268,7 @@ impl State {
             tracks: Tracks::Songs(Vec::new()),
             grid: Vec::new(),
             artist_rows: Vec::new(),
+            found: Found::default(),
             prefs,
             rev: 0,
             page: 0,
@@ -273,8 +302,8 @@ impl State {
 
     /// Opens `nav`, leaving search and any filter.
     pub fn go(&mut self, nav: Nav) {
-        if nav != self.nav {
-            self.back.push(self.nav.clone());
+        if nav != self.nav || self.query().is_some() {
+            self.back.push(self.place());
             // Bounded: only the last hundred places are kept.
             if self.back.len() > 100 {
                 self.back.remove(0);
@@ -284,19 +313,36 @@ impl State {
         self.show(nav);
     }
 
+    /// Where the user is now, for Back and Forward.
+    fn place(&self) -> Place {
+        Place {
+            nav: self.nav.clone(),
+            search: self.query().unwrap_or_default().to_owned(),
+        }
+    }
+
+    /// Shows a place from the history, with its search.
+    fn show_place(&mut self, place: Place) {
+        self.show(place.nav);
+        if !place.search.is_empty() {
+            self.search = TextEdit::new(place.search);
+            self.search_changed();
+        }
+    }
+
     /// Back to the place before this one.
     pub fn go_back(&mut self) {
-        if let Some(nav) = self.back.pop() {
-            self.forward.push(self.nav.clone());
-            self.show(nav);
+        if let Some(place) = self.back.pop() {
+            self.forward.push(self.place());
+            self.show_place(place);
         }
     }
 
     /// Forward again after going back.
     pub fn go_forward(&mut self) {
-        if let Some(nav) = self.forward.pop() {
-            self.back.push(self.nav.clone());
-            self.show(nav);
+        if let Some(place) = self.forward.pop() {
+            self.back.push(self.place());
+            self.show_place(place);
         }
     }
 
@@ -726,7 +772,15 @@ impl State {
     /// Plays the track list from the top, shuffled or not.
     pub fn play_all(&mut self, shuffle: bool) {
         self.player.queue.shuffle = shuffle;
-        self.play_track(0);
+        // Shuffle starts on any song of the list, not always its first.
+        let start = if shuffle {
+            self.player
+                .queue
+                .pick(self.track_count().min(queue::LIST_CAP))
+        } else {
+            0
+        };
+        self.play_track(start);
     }
 
     /// A click on a column heading: sorts by it, flips it, then goes back to the list's order.
@@ -754,15 +808,7 @@ impl State {
         // An album page lists the whole album once Apple Music's list of it is here.
         self.album_tracks = match (self.query(), &self.nav) {
             (None, Nav::ArtistTop(name)) => self.artists.get(name).map(|page| page.top.clone()),
-            (None, Nav::Album(id)) => self.albums.get(id).map(|full| {
-                let mine: Vec<&Song> = self
-                    .lib
-                    .album_songs(id)
-                    .iter()
-                    .filter_map(|&i| self.lib.songs.get(i as usize))
-                    .collect();
-                albums::merge(full, &mine)
-            }),
+            (None, Nav::Album(id)) => self.whole_album(id),
             _ => None,
         }
         .unwrap_or_default();
@@ -833,8 +879,39 @@ impl State {
             Nav::Playlists => lib.filter_playlists(&words),
             _ => Vec::new(),
         };
+        // A search finds artists, albums and playlists by name too, as Apple Music's does.
+        self.found = match self.query() {
+            Some(query) => {
+                let query = library::words(query);
+                let capped = |mut found: Vec<u32>| {
+                    found.truncate(FOUND_CAP);
+                    found
+                };
+                let mut albums = all(lib.albums.len());
+                lib.arrange_albums(&mut albums, &query, Some(AlbumSort::Artist));
+                Found {
+                    artists: capped(lib.filter_artists(&query)),
+                    albums: capped(albums),
+                    playlists: capped(lib.filter_playlists(&query)),
+                }
+            }
+            None => Found::default(),
+        };
         self.selected = None;
         self.rev += 1;
+    }
+
+    /// A library album whole, the library's own copies used where there are some, once Apple
+    /// Music's list of it is here.
+    fn whole_album(&self, id: &str) -> Option<Vec<Song>> {
+        let full = self.albums.get(id)?;
+        let mine: Vec<&Song> = self
+            .lib
+            .album_songs(id)
+            .iter()
+            .filter_map(|&i| self.lib.songs.get(i as usize))
+            .collect();
+        Some(albums::merge(full, &mine))
     }
 
     pub fn track_count(&self) -> usize {
@@ -887,13 +964,15 @@ impl State {
                 .get(id)
                 .cloned()
                 .unwrap_or_default(),
-            Target::Album(id) => self
-                .lib
-                .album_songs(id)
-                .iter()
-                .filter_map(|&i| self.lib.songs.get(i as usize))
-                .cloned()
-                .collect(),
+            // The whole album, as its page lists it.
+            Target::Album(id) => self.whole_album(id).unwrap_or_else(|| {
+                self.lib
+                    .album_songs(id)
+                    .iter()
+                    .filter_map(|&i| self.lib.songs.get(i as usize))
+                    .cloned()
+                    .collect()
+            }),
         }
     }
 
@@ -925,9 +1004,9 @@ impl State {
                 .playlist(id)
                 .map(|list| list.name.clone())
                 .unwrap_or_default(),
+            // From Home, or a catalogue album opened from an artist page.
             Nav::Remote(id) => self
-                .home
-                .item(id)
+                .remote_item(id)
                 .map(|item| item.name.clone())
                 .unwrap_or_default(),
             _ => view::page_title(self),

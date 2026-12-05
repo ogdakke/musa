@@ -1184,12 +1184,16 @@ fn track_page(s: &State, look: Look) -> El {
         s.query().is_none() && matches!(s.nav, Nav::Album(_) | Nav::Playlist(_) | Nav::Remote(_));
     let filtering = !s.filter.text.trim().is_empty();
     let title = |under: Option<El>| title_block(t, page_title(s), under);
+    let found = s.query().and_then(|_| found_shelves(s, t));
     if count == 0 && !filtering {
         let body = match s.query() {
-            Some(_) if !s.catalog.is_empty() => col()
-                .w_full()
-                .child(title(None))
-                .child(catalog_section(s, t)),
+            Some(_) if found.is_some() || !s.catalog.is_empty() => {
+                let mut body = col().w_full().child(title(None)).children(found);
+                if !s.catalog.is_empty() {
+                    body = body.child(catalog_section(s, t));
+                }
+                body
+            }
             Some(query) => Message::new(
                 "No Results",
                 format!("Nothing in your library matches “{query}”."),
@@ -1237,14 +1241,61 @@ fn track_page(s: &State, look: Look) -> El {
         .virtual_rows_version(s.rev);
     // The list runs wider than the text around it, so a row's highlight has room.
     let inset = space::S8 - space::S2;
-    let mut body = col()
-        .w_full()
-        .child(head)
-        .child(col().w_full().px(inset).child(song_head(s, t)).child(rows));
+    let mut body = col().w_full().child(head);
+    if let Some(found) = found {
+        // Under the shelves, the songs get a heading of their own.
+        body = body.child(found).child(
+            text("Songs")
+                .font(type_::HEADLINE)
+                .color(t.text_primary)
+                .px(space::S8)
+                .pb(space::S2),
+        );
+    }
+    body = body.child(col().w_full().px(inset).child(song_head(s, t)).child(rows));
+    if on_page && !filtering {
+        body = body.children(album_footer(s, t));
+    }
     if s.query().is_some() && !s.catalog.is_empty() {
         body = body.child(catalog_section(s, t));
     }
     shell(s, look, key, body, true)
+}
+
+/// Under an album's songs, as Apple Music has it: the release date, then how many songs and
+/// how long. Playlists have none.
+fn album_footer(s: &State, t: &Theme) -> Option<El> {
+    let released = match &s.nav {
+        Nav::Album(id) => s
+            .albums
+            .get(id)
+            .map(|full| full.release_date.as_str())
+            .filter(|date| !date.is_empty())
+            .or_else(|| s.lib.album(id).map(|album| album.release_date.as_str()))?,
+        Nav::Remote(id) => match s.remote_item(id)?.kind {
+            Kind::Album => s
+                .albums
+                .get(id)
+                .map_or("", |full| full.release_date.as_str()),
+            Kind::Playlist => return None,
+        },
+        _ => return None,
+    };
+    let line = |words: String| text(words).font(type_::CALLOUT).color(t.text_secondary);
+    let mut footer = col()
+        .key("album-footer")
+        .px(space::S8)
+        .pt(space::S4)
+        .gap(space::S1);
+    // A bare year when that is all Apple gives.
+    let date = match day(released) {
+        long if long.is_empty() => released.get(..4).unwrap_or_default().to_owned(),
+        long => long,
+    };
+    if !date.is_empty() {
+        footer = footer.child(line(date));
+    }
+    Some(footer.child(line(tally(s))))
 }
 
 /// Search results from the Apple Music catalogue, under the library's own.
@@ -1405,10 +1456,16 @@ fn tile_button(t: &Theme, key: String, label: &str, glyph: &'static Icon, shown:
 }
 
 fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
-    let Some(album) = s.grid.get(i).and_then(|&a| s.lib.albums.get(a as usize)) else {
-        return el().size(side, side + TILE_TEXT_H);
-    };
-    let spec = Tile {
+    match s.grid.get(i).and_then(|&a| album_spec(s, a as usize)) {
+        Some(spec) => tile(s, t, spec, side),
+        None => el().size(side, side + TILE_TEXT_H),
+    }
+}
+
+/// The tile of library album `a`.
+fn album_spec(s: &State, a: usize) -> Option<Tile<'_>> {
+    let album = s.lib.albums.get(a)?;
+    Some(Tile {
         key: album.id.clone(),
         title: &album.name,
         sub: Some(album.artist.clone()),
@@ -1417,16 +1474,24 @@ fn album_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         round: false,
         nav: Nav::Album(album.id.clone()),
         target: Some(Target::Album(album.id.clone())),
-    };
-    tile(s, t, spec, side)
+    })
 }
 
 fn artist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
-    let at = s.artist_rows.get(i).map(|&a| a as usize);
-    let Some(artist) = at.and_then(|a| s.lib.artists.get(a)) else {
-        return el().size(side, side + TILE_TEXT_H);
-    };
-    let spec = Tile {
+    match s
+        .artist_rows
+        .get(i)
+        .and_then(|&a| artist_spec(s, a as usize))
+    {
+        Some(spec) => tile(s, t, spec, side),
+        None => el().size(side, side + TILE_TEXT_H),
+    }
+}
+
+/// The tile of library artist `a`.
+fn artist_spec(s: &State, a: usize) -> Option<Tile<'_>> {
+    let artist = s.lib.artists.get(a)?;
+    Some(Tile {
         key: artist.id.clone(),
         title: &artist.name,
         sub: None,
@@ -1434,27 +1499,30 @@ fn artist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         // The artist's picture once their page is known, a cover of theirs until then.
         art: match s.artists.get(&artist.name) {
             Some(page) if !page.artwork.is_empty() => &page.artwork,
-            _ => at
-                .and_then(|a| s.lib.artist_art.get(a))
-                .map_or("", String::as_str),
+            _ => s.lib.artist_art.get(a).map_or("", String::as_str),
         },
         round: true,
         nav: Nav::Artist(artist.name.clone()),
         target: None,
-    };
-    tile(s, t, spec, side)
+    })
 }
 
 fn playlist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
-    let Some(list) = s
+    match s
         .artist_rows
         .get(i)
-        .and_then(|&p| s.lib.playlists.get(p as usize))
-    else {
-        return el().size(side, side + TILE_TEXT_H);
-    };
+        .and_then(|&p| playlist_spec(s, p as usize))
+    {
+        Some(spec) => tile(s, t, spec, side),
+        None => el().size(side, side + TILE_TEXT_H),
+    }
+}
+
+/// The tile of library playlist `p`.
+fn playlist_spec(s: &State, p: usize) -> Option<Tile<'_>> {
+    let list = s.lib.playlists.get(p)?;
     let songs = s.lib.playlist_tracks.get(&list.id).map_or(0, Vec::len);
-    let spec = Tile {
+    Some(Tile {
         key: list.id.clone(),
         title: &list.name,
         sub: Some(if songs == 0 {
@@ -1467,8 +1535,53 @@ fn playlist_tile(s: &State, t: &Theme, i: usize, side: f32) -> El {
         round: false,
         nav: Nav::Playlist(list.id.clone()),
         target: Some(Target::Playlist(list.id.clone())),
-    };
-    tile(s, t, spec, side)
+    })
+}
+
+/// Builds the tile of one library item by its index.
+type SpecOf = for<'a> fn(&'a State, usize) -> Option<Tile<'a>>;
+
+/// What a search finds besides songs: a shelf each of artists, albums and playlists.
+fn found_shelves(s: &State, t: &Theme) -> Option<El> {
+    if s.found.is_empty() {
+        return None;
+    }
+    // The smallest tile, so the songs below stay in view.
+    let side = size::TILE;
+    let shelves: [(&str, &[u32], SpecOf); 3] = [
+        ("Artists", &s.found.artists, artist_spec),
+        ("Albums", &s.found.albums, album_spec),
+        ("Playlists", &s.found.playlists, playlist_spec),
+    ];
+    let mut col_ = col()
+        .key("found")
+        .w_full()
+        .px(space::S8)
+        .pb(space::S6)
+        .gap(space::S8);
+    for (title, found, spec) in shelves {
+        if found.is_empty() {
+            continue;
+        }
+        let tiles: Vec<El> = found
+            .iter()
+            .filter_map(|&i| spec(s, i as usize))
+            .map(|mut spec| {
+                // Keys stay unique when an album and a playlist share a name.
+                spec.key = format!("found-{}", spec.key);
+                tile(s, t, spec, side)
+            })
+            .collect();
+        col_ = col_.child(
+            col()
+                .key(format!("found-{title}"))
+                .w_full()
+                .gap(space::S3)
+                .child(text(title).font(type_::HEADLINE).color(t.text_primary))
+                .child(strip(format!("found-strip-{title}"), tiles)),
+        );
+    }
+    Some(col_)
 }
 
 /// How many columns fit `width`, and how wide each tile is so they fill it exactly. Tiles are at
