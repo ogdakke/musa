@@ -78,34 +78,79 @@ impl Client {
     /// GETs `path` (starting with `/v1/`, as the API's own `next` links do) and returns the body.
     /// Refetches tokens once on 401 or 403, and waits out 429s.
     pub fn get(&self, path: &str) -> Result<String, Error> {
+        self.send(Method::Get, path, None)
+    }
+
+    /// Sends one request to `path` with an optional JSON body and returns the answer's body,
+    /// retrying as [`Client::get`] does.
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<String, Error> {
         let url = format!("{BASE}{path}");
+        let body = body.map(serde_json::Value::to_string);
         let mut refreshed = false;
         let mut waits = 0;
         loop {
             let tokens = self.tokens(refreshed)?;
-            let mut response = self
-                .agent
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", tokens.developer))
-                .header("Music-User-Token", &tokens.user)
-                .call()
-                .map_err(|e| Error::Network(e.to_string()))?;
+            let auth = format!("Bearer {}", tokens.developer);
+            let sent = match method {
+                Method::Get => self
+                    .agent
+                    .get(&url)
+                    .header("Authorization", &auth)
+                    .header("Music-User-Token", &tokens.user)
+                    .call(),
+                Method::Delete => self
+                    .agent
+                    .delete(&url)
+                    .header("Authorization", &auth)
+                    .header("Music-User-Token", &tokens.user)
+                    .call(),
+                Method::Post | Method::Put => {
+                    let request = if method == Method::Post {
+                        self.agent.post(&url)
+                    } else {
+                        self.agent.put(&url)
+                    };
+                    let request = request
+                        .header("Authorization", &auth)
+                        .header("Music-User-Token", &tokens.user);
+                    match &body {
+                        Some(body) => request
+                            .header("Content-Type", "application/json")
+                            .send(body.as_str()),
+                        None => request.send_empty(),
+                    }
+                }
+            };
+            let mut response = sent.map_err(|e| Error::Network(e.to_string()))?;
             let status = response.status().as_u16();
-            let body = response
+            let text = response
                 .body_mut()
                 .read_to_string()
                 .map_err(|e| Error::Network(e.to_string()))?;
             match status {
-                200..=299 => return Ok(body),
+                200..=299 => return Ok(text),
                 401 | 403 if !refreshed => refreshed = true,
                 429 if waits < 5 => {
                     waits += 1;
                     std::thread::sleep(Duration::from_millis(500 << waits));
                 }
-                _ => return Err(Error::Status(status, body)),
+                _ => return Err(Error::Status(status, text)),
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
 }
 
 #[derive(Deserialize)]
@@ -680,5 +725,180 @@ impl Client {
             Err(Error::Status(404, _)) => Ok(Vec::new()),
             other => other,
         }
+    }
+}
+
+/// How the playlist endpoints name a song: by its library ID if it has one, else by its
+/// catalogue ID.
+pub fn track_ref(song: &Song) -> serde_json::Value {
+    if song.id.starts_with("i.") || song.catalog_id.is_empty() {
+        let kind = if song.id.starts_with("i.") {
+            "library-songs"
+        } else {
+            "songs"
+        };
+        serde_json::json!({ "id": song.id, "type": kind })
+    } else {
+        serde_json::json!({ "id": song.catalog_id, "type": "songs" })
+    }
+}
+
+/// The first resource of an answer.
+fn head<A>(page: Page<A>) -> Option<Resource<A>> {
+    page.data.into_iter().next()
+}
+
+/// Writes. Apple's public API can add to the library, make playlists, add tracks to them, and
+/// rate songs. It can't remove, rename or reorder anything.
+impl Client {
+    /// Makes a library playlist named `name` holding `songs`, and returns it.
+    pub fn create_playlist(&self, name: &str, songs: &[Song]) -> Result<Playlist, Error> {
+        let tracks: Vec<_> = songs.iter().map(track_ref).collect();
+        let mut body = serde_json::json!({ "attributes": { "name": name } });
+        if !tracks.is_empty() {
+            body["relationships"] = serde_json::json!({ "tracks": { "data": tracks } });
+        }
+        let answer = self.send(Method::Post, "/v1/me/library/playlists", Some(&body))?;
+        let page: Page<PlaylistAttrs> =
+            serde_json::from_str(&answer).map_err(|e| Error::Decode(e.to_string()))?;
+        let made = head(page).ok_or_else(|| Error::Decode("no playlist in the answer".into()))?;
+        let id = made.id.clone();
+        Ok(playlist(made).unwrap_or(Playlist {
+            id,
+            name: name.to_owned(),
+            can_edit: true,
+            ..Playlist::default()
+        }))
+    }
+
+    /// Adds `songs` to the end of a library playlist.
+    pub fn add_to_playlist(&self, playlist_id: &str, songs: &[Song]) -> Result<(), Error> {
+        let tracks: Vec<_> = songs.iter().map(track_ref).collect();
+        let body = serde_json::json!({ "data": tracks });
+        let path = format!("/v1/me/library/playlists/{playlist_id}/tracks");
+        self.send(Method::Post, &path, Some(&body)).map(drop)
+    }
+
+    /// Adds catalogue items to the library. `kind` is "songs", "albums" or "playlists".
+    pub fn add_to_library(&self, kind: &str, ids: &[String]) -> Result<(), Error> {
+        let path = format!("/v1/me/library?ids[{kind}]={}", ids.join(","));
+        self.send(Method::Post, &path, None).map(drop)
+    }
+
+    /// Favourites a song, or takes the favourite back.
+    pub fn set_favorite(&self, song: &Song, on: bool) -> Result<(), Error> {
+        let path = if song.catalog_id.is_empty() && song.id.starts_with("i.") {
+            format!("/v1/me/ratings/library-songs/{}", song.id)
+        } else {
+            let id = if song.catalog_id.is_empty() {
+                &song.id
+            } else {
+                &song.catalog_id
+            };
+            format!("/v1/me/ratings/songs/{id}")
+        };
+        if on {
+            let body = serde_json::json!({ "type": "rating", "attributes": { "value": 1 } });
+            self.send(Method::Put, &path, Some(&body)).map(drop)
+        } else {
+            match self.send(Method::Delete, &path, None) {
+                // Not rated is what was asked for.
+                Err(Error::Status(404, _)) => Ok(()),
+                other => other.map(drop),
+            }
+        }
+    }
+
+    /// GETs one resource, or None when Apple answers 404.
+    fn maybe<A: DeserializeOwned>(&self, path: &str) -> Result<Option<Resource<A>>, Error> {
+        match self.get(path) {
+            Ok(body) => {
+                let page: Page<A> =
+                    serde_json::from_str(&body).map_err(|e| Error::Decode(e.to_string()))?;
+                Ok(head(page))
+            }
+            Err(Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The library copy of a catalogue song, once the library has it.
+    pub fn library_song_of(&self, catalog_id: &str) -> Result<Option<Song>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/songs/{catalog_id}/library?include=albums",
+            self.storefront()?
+        );
+        Ok(self.maybe::<SongAttrs>(&path)?.and_then(song))
+    }
+
+    /// Library albums by ID.
+    pub fn library_albums_by_id(&self, ids: &[String]) -> Result<Vec<Album>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("/v1/me/library/albums?ids={}", ids.join(","));
+        let page: Page<AlbumAttrs> =
+            serde_json::from_str(&self.get(&path)?).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(page.data.into_iter().filter_map(album).collect())
+    }
+
+    /// The library copy of a catalogue album and its songs, once the library has it.
+    pub fn library_album_of(&self, catalog_id: &str) -> Result<Option<(Album, Vec<Song>)>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/albums/{catalog_id}/library",
+            self.storefront()?
+        );
+        let Some(found) = self.maybe::<AlbumAttrs>(&path)?.and_then(album) else {
+            return Ok(None);
+        };
+        let tracks = format!("/v1/me/library/albums/{}/tracks", found.id);
+        let mut songs = self.all(&tracks, "", song)?;
+        for song in &mut songs {
+            song.album_id = found.id.clone();
+        }
+        Ok(Some((found, songs)))
+    }
+
+    /// The library copy of a catalogue playlist and its tracks, once the library has it.
+    pub fn library_playlist_of(
+        &self,
+        catalog_id: &str,
+    ) -> Result<Option<(Playlist, Vec<Song>)>, Error> {
+        let path = format!(
+            "/v1/catalog/{}/playlists/{catalog_id}/library",
+            self.storefront()?
+        );
+        let Some(found) = self.maybe::<PlaylistAttrs>(&path)?.and_then(playlist) else {
+            return Ok(None);
+        };
+        let tracks = self.playlist_tracks(&found.id)?;
+        Ok(Some((found, tracks)))
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn a_track_is_named_by_its_library_id_else_its_catalogue_id() {
+        let library = Song {
+            id: "i.abc".into(),
+            catalog_id: "123".into(),
+            ..Song::default()
+        };
+        assert_eq!(track_ref(&library)["type"], "library-songs");
+        assert_eq!(track_ref(&library)["id"], "i.abc");
+        let catalog = Song {
+            id: "123".into(),
+            ..Song::default()
+        };
+        assert_eq!(track_ref(&catalog)["type"], "songs");
+        let playlist_track = Song {
+            id: "p.x".into(),
+            catalog_id: "456".into(),
+            ..Song::default()
+        };
+        assert_eq!(track_ref(&playlist_track)["id"], "456");
     }
 }

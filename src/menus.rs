@@ -8,6 +8,9 @@ use crate::model::Song;
 use crate::prefs::SortKey;
 use crate::{Nav, State, Target};
 
+/// Ahead of a playlist's ID in the Add to Playlist submenu.
+const TO: &str = "to:";
+
 /// The sort menu of the album grid.
 fn open_album_sort(s: &State, tx: &mut Tx) {
     use crate::prefs::AlbumSort;
@@ -34,7 +37,8 @@ fn open_album_sort(s: &State, tx: &mut Tx) {
 /// Opens the menu for a song, an album or a playlist.
 ///
 /// The order is the design system's: playback, library, navigation, then what removes. An
-/// action Musa can't perform yet is there but disabled, so the menu keeps its shape.
+/// action Musa can't perform is there but disabled, so the menu keeps its shape: Apple's API
+/// can't remove from the library.
 pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut Tx) {
     let song: Option<Song> = s.target_song(&target).cloned();
     // Songs from the catalogue have no album or artist page in Musa yet.
@@ -62,6 +66,15 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
         .as_ref()
         .is_some_and(|name| s.nav == Nav::Artist(name.clone()));
     let item = |id: &str, title: &str, symbol: &str| PopupItem::new(id, title).symbol(symbol);
+    let songs = s.songs_of(&target);
+    let library_add = s.library_add(&target);
+    // Add to Playlist: a new one, then every playlist of the user's own, as in Music.
+    let mut playlists = PopupMenu::new()
+        .item(item("new-playlist", "New Playlist…", "plus"))
+        .separator();
+    for list in s.editable_playlists() {
+        playlists = playlists.item(PopupItem::new(format!("{TO}{}", list.id), &list.name));
+    }
     let mut menu = PopupMenu::new()
         .item(item(
             "next",
@@ -74,9 +87,16 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
             "text.line.last.and.arrowtriangle.forward",
         ))
         .separator()
-        .item(item("add", "Add to Library", "plus").enabled(false))
-        .item(item("playlist", "Add to Playlist…", "music.note.list").enabled(false))
-        .item(item("favorite", "Favorite", "star").enabled(false));
+        .item(item("add", "Add to Library", "plus").enabled(library_add.is_some()))
+        .submenu_enabled("Add to Playlist", playlists, !songs.is_empty());
+    // Songs only: Apple's API rates albums and playlists, but doesn't say which are favourites.
+    menu = match &song {
+        Some(song) if s.is_favorite(song) => {
+            menu.item(item("unfavorite", "Undo Favorite", "star.slash"))
+        }
+        Some(_) => menu.item(item("favorite", "Favorite", "star")),
+        None => menu.item(item("favorite", "Favorite", "star").enabled(false)),
+    };
     if State::pin_of(&target).is_some() {
         let title = if s.is_pinned(&target) { "Unpin" } else { "Pin" };
         menu = menu.item(item("pin", title, "pin"));
@@ -101,15 +121,28 @@ pub fn open(s: &State, target: Target, anchor: impl Into<PopupAnchor>, tx: &mut 
     menu = menu
         .separator()
         .item(item("remove", "Remove from Library", "trash").enabled(false));
-    let songs = s.songs_of(&target);
     tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
         tx.instant();
         if s.menu_key.take().is_some() {
             s.rev += 1;
         }
         match picked {
-            Some("next") => s.player.play_next(songs),
-            Some("last") => s.player.play_last(songs),
+            Some("next") => s.player.play_next(songs.clone()),
+            Some("last") => s.player.play_last(songs.clone()),
+            Some("add") => {
+                if let Some(add) = library_add.clone() {
+                    s.add_to_library(add);
+                }
+            }
+            Some("new-playlist") => s.start_new_playlist(songs.clone(), tx),
+            Some(picked) if picked.starts_with(TO) => {
+                s.add_to_playlist(&picked[TO.len()..], songs.clone());
+            }
+            Some("favorite") | Some("unfavorite") => {
+                if let Some(song) = song.clone() {
+                    s.set_favorite(song, picked == Some("favorite"));
+                }
+            }
             Some("pin") => s.toggle_pin(&target),
             Some("show") => s.show_playing(tx),
             Some("album") => {

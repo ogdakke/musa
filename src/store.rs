@@ -289,6 +289,109 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Every playlist's name, in sidebar order.
+    pub fn playlist_names(&self) -> rusqlite::Result<Vec<String>> {
+        self.db
+            .prepare("SELECT name FROM playlists ORDER BY pos")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+
+    /// Puts a playlist the user just made into the cache at `at`, its place in the sidebar,
+    /// with its tracks. The playlists after it move down one.
+    pub fn put_playlist(
+        &mut self,
+        at: usize,
+        p: &Playlist,
+        tracks: &[Song],
+    ) -> rusqlite::Result<()> {
+        {
+            let tx = self.db.transaction()?;
+            // Two steps, so no two rows hold the same place on the way.
+            // One already cached stays as it is.
+            let known = tx
+                .prepare("SELECT 1 FROM playlists WHERE id = ?1")?
+                .exists([&p.id])?;
+            if known {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE playlists SET pos = -pos - 1 WHERE pos >= ?1",
+                [at as i64],
+            )?;
+            tx.execute("UPDATE playlists SET pos = -pos WHERE pos < 0", [])?;
+            tx.execute(
+                "INSERT INTO playlists VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+                params![
+                    at as i64,
+                    p.id,
+                    p.name,
+                    p.artwork,
+                    p.description,
+                    p.can_edit,
+                    p.date_added,
+                    p.last_modified
+                ],
+            )?;
+            tx.commit()?;
+        }
+        self.replace_playlist_tracks(&p.id, tracks)
+    }
+
+    /// Adds songs and albums the user just added to the library, after the rest. Ones already
+    /// cached are skipped.
+    pub fn add_to_library(&mut self, songs: &[Song], albums: &[Album]) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        {
+            let mut known = tx.prepare("SELECT 1 FROM songs WHERE id = ?1")?;
+            let mut insert = tx.prepare(&format!(
+                "INSERT INTO songs (pos, {SONG_COLUMNS}) VALUES ((SELECT IFNULL(MAX(pos) + 1, 0) FROM songs),?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"
+            ))?;
+            for s in songs {
+                if known.exists([&s.id])? {
+                    continue;
+                }
+                insert.execute(params![
+                    s.id,
+                    s.name,
+                    s.artist,
+                    s.album,
+                    s.album_id,
+                    s.duration_ms,
+                    s.track_no,
+                    s.disc_no,
+                    s.genre,
+                    s.release_date,
+                    s.artwork,
+                    s.catalog_id,
+                    s.explicit
+                ])?;
+            }
+            let mut known = tx.prepare("SELECT 1 FROM albums WHERE id = ?1")?;
+            let mut insert = tx.prepare(
+                "INSERT INTO albums VALUES ((SELECT IFNULL(MAX(pos) + 1, 0) FROM albums),?1,?2,?3,?4,?5,?6,?7,?8)",
+            )?;
+            for a in albums {
+                if known.exists([&a.id])? {
+                    continue;
+                }
+                insert.execute(params![
+                    a.id,
+                    a.name,
+                    a.artist,
+                    a.artwork,
+                    a.date_added,
+                    a.release_date,
+                    a.track_count,
+                    a.genre
+                ])?;
+            }
+        }
+        tx.commit()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +413,36 @@ mod tests {
             last_modified: modified.into(),
             ..Playlist::default()
         }
+    }
+
+    #[test]
+    fn a_new_playlist_goes_in_at_its_place_and_library_adds_skip_what_is_cached() {
+        let mut store = Store::in_memory().unwrap();
+        let snapshot = Snapshot {
+            songs: vec![song("i.1")],
+            playlists: vec![playlist("a", "1"), playlist("c", "1")],
+            ..Snapshot::default()
+        };
+        store.replace_library(&snapshot).unwrap();
+        store
+            .put_playlist(1, &playlist("b", "2"), &[song("i.1")])
+            .unwrap();
+        // Again: already cached, nothing moves.
+        store.put_playlist(0, &playlist("b", "2"), &[]).unwrap();
+        assert_eq!(store.playlist_names().unwrap(), ["a", "b", "c"]);
+        assert_eq!(store.playlist_tracks("b").unwrap(), [song("i.1")]);
+        assert!(store.stale_playlists().unwrap().iter().all(|id| id != "b"));
+        store
+            .add_to_library(&[song("i.1"), song("i.2")], &[])
+            .unwrap();
+        let ids: Vec<String> = store
+            .snapshot()
+            .unwrap()
+            .songs
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["i.1", "i.2"]);
     }
 
     #[test]
